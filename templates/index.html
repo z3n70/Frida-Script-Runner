@@ -13,14 +13,15 @@
   </div>
   <div class="row g-3">
     <div class="col-lg-6">
-      <div class="card shadow-sm h-100">
+      <div class="card shadow-sm runner-panel">
         <div class="card-header bg-primary text-white">
           <h2 class="h5 mb-0"><i class="bi bi-terminal"></i> Script Runner</h2>
         </div>
         <div class="card-body bg-white">
           <div class="p-3 border rounded bg-white">
             <form class="obs-layout" action="/run-frida">
-              <aside class="obs-device" aria-label="Device inspector">
+              <details class="obs-device">
+                <summary>Devices &amp; server status</summary>
               <div class="row mb-3">
                 <div class="col-8">
                   <div class="d-flex justify-content-between align-items-center mb-2">
@@ -116,7 +117,7 @@
                   </div>
                 {% endif %}
               </div>
-              </aside>
+              </details>
               <div class="obs-editor">
               <div class="mb-3">
                 <label for="search-packages" class="form-label">Search Packages</label>
