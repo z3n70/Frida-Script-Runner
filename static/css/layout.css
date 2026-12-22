@@ -1,11 +1,11 @@
-/* Obsidian Application Shell: Sidebar, Global Topbar, Command Palette */
+/* Application Shell: Sidebar, Global Topbar, Command Palette */
 .obs-skip {
   position: fixed;
   top: -6rem;
   left: 1rem;
   z-index: 1200;
   padding: .6rem .9rem;
-  background: var(--obs-surface);
+  background: var(--obs-panel);
   border: 1px solid var(--obs-purple);
   border-radius: var(--obs-radius);
   color: var(--obs-text);
@@ -26,10 +26,11 @@
   gap: .25rem;
   color: var(--obs-text);
 }
+.obs-nav .navbar-brand:hover { color: var(--obs-text); }
 .obs-section {
   color: var(--obs-muted);
   text-transform: uppercase;
-  letter-spacing: .09em;
+  letter-spacing: .08em;
   font: 600 .66rem/1 system-ui, sans-serif;
   margin: 1.15rem .55rem .4rem;
   list-style: none;
@@ -37,34 +38,36 @@
 .obs-nav .nav-link {
   display: flex;
   align-items: center;
-  min-height: 36px;
-  color: #cbc4df;
-  padding: .45rem .65rem;
+  min-height: 35px;
+  color: var(--obs-nav-text);
+  padding: .42rem .65rem;
   border-radius: 6px;
+  border: 1px solid transparent;
   margin-bottom: 2px;
   font-size: .84rem;
   font-weight: 500;
-  transition: background .12s ease, color .12s ease;
+  transition: background .12s ease, color .12s ease, border-color .12s ease;
 }
 .obs-nav .nav-link i {
   color: var(--obs-muted);
   width: 1.2rem;
   text-align: center;
-  font-size: .95rem;
+  font-size: .92rem;
   margin-right: .55rem;
   transition: color .12s ease;
 }
 .obs-nav .nav-link:hover {
   background: var(--obs-surface-hover);
-  color: #fff;
+  color: var(--obs-text);
 }
-.obs-nav .nav-link:hover i { color: var(--obs-purple); }
+.obs-nav .nav-link:hover i { color: var(--obs-text); }
 .obs-nav .nav-link.active {
-  background: var(--obs-purple-soft);
-  color: #fff;
-  box-shadow: inset 2.5px 0 0 var(--obs-purple);
+  background: var(--obs-active-bg);
+  color: var(--obs-text);
+  border-color: var(--obs-edge-strong);
+  font-weight: 600;
 }
-.obs-nav .nav-link.active i { color: var(--obs-purple); }
+.obs-nav .nav-link.active i { color: var(--obs-text); }
 .obs-nav a:focus-visible { outline: 2px solid var(--obs-purple); outline-offset: 1px; }
 
 .obs-rail-footer {
@@ -156,8 +159,8 @@
 }
 .obs-status-pill:hover {
   border-color: var(--obs-edge-strong);
-  background: var(--obs-surface);
-  color: #fff;
+  background: var(--obs-surface-hover);
+  color: var(--obs-text);
 }
 .obs-status-pill i { color: var(--obs-muted); font-size: .82rem; }
 .obs-dot {
@@ -167,7 +170,7 @@
   background: var(--obs-muted);
   flex: none;
 }
-.obs-dot.is-ok { background: var(--obs-green); box-shadow: 0 0 6px rgba(80, 213, 166, 0.5); }
+.obs-dot.is-ok { background: var(--obs-green); }
 .obs-dot.is-warn { background: var(--obs-amber); }
 .obs-dot.is-err { background: var(--obs-red); }
 
@@ -185,7 +188,7 @@
   transition: background .12s ease, color .12s ease, border-color .12s ease;
 }
 .obs-topbar-btn:hover {
-  background: var(--obs-surface);
+  background: var(--obs-surface-hover);
   color: var(--obs-text);
   border-color: var(--obs-edge-strong);
 }
@@ -215,7 +218,7 @@
 .obs-palette-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(6, 5, 10, 0.72);
+  background: rgba(15, 23, 42, 0.45);
   backdrop-filter: blur(4px);
   z-index: 2000;
   display: flex;
@@ -229,7 +232,7 @@
   background: var(--obs-panel);
   border: 1px solid var(--obs-edge-strong);
   border-radius: 10px;
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.65);
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.35);
   overflow: hidden;
 }
 .obs-palette-head {
@@ -239,7 +242,7 @@
   padding: .75rem .9rem;
   border-bottom: 1px solid var(--obs-edge);
 }
-.obs-palette-head i { color: var(--obs-purple); }
+.obs-palette-head i { color: var(--obs-muted); }
 .obs-palette-head input {
   flex: 1;
   background: transparent;
@@ -265,10 +268,10 @@
   text-decoration: none;
   font-size: .85rem;
 }
-.obs-palette-item i { color: var(--obs-purple); width: 1.1rem; text-align: center; }
+.obs-palette-item i { color: var(--obs-muted); width: 1.1rem; text-align: center; }
 .obs-palette-item:hover, .obs-palette-item.is-selected {
-  background: var(--obs-purple-soft);
-  color: #fff;
+  background: var(--obs-active-bg);
+  color: var(--obs-text);
 }
 .obs-palette-group {
   margin-left: auto;

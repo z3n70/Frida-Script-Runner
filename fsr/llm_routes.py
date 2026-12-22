@@ -6,8 +6,10 @@ from fsr.llm_client import (
     get_public_llm_config,
     list_ollama_models,
     llm_chat,
+    load_llm_config,
     save_llm_config,
 )
+from fsr.skills import format_skills_context
 
 
 @app.route("/llm")
@@ -56,9 +58,15 @@ def api_llm_chat():
             return jsonify({"success": False, "error": "messages or prompt is required"}), 400
         messages = [{"role": "user", "content": prompt}]
 
+    sys_prompt = data.get("system_prompt")
+    skill_ids = data.get("skill_ids") or []
+    if skill_ids:
+        base_prompt = load_llm_config().get("system_prompt", "") if sys_prompt is None else sys_prompt
+        sys_prompt = base_prompt + format_skills_context(skill_ids)
+
     result = llm_chat(
         messages=messages,
-        system_prompt=data.get("system_prompt"),
+        system_prompt=sys_prompt,
         provider=data.get("provider"),
         model=data.get("model"),
         temperature=data.get("temperature"),

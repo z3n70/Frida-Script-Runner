@@ -92,6 +92,30 @@
     }
   });
 
+  // Theme Toggle (Light / Dark)
+  const themeBtn = document.getElementById('obsThemeToggle');
+  const themeIcon = document.getElementById('obsThemeIcon');
+  const themeLabel = document.getElementById('obsThemeLabel');
+
+  function applyTheme(theme) {
+    const t = theme === 'light' ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', t);
+    document.documentElement.setAttribute('data-bs-theme', t);
+    localStorage.setItem('fsr.theme', t);
+    if (themeIcon) themeIcon.className = t === 'light' ? 'bi bi-moon' : 'bi bi-sun';
+    if (themeLabel) themeLabel.textContent = t === 'light' ? 'Dark' : 'Light';
+    window.dispatchEvent(new CustomEvent('fsr:theme-change', { detail: { theme: t } }));
+  }
+
+  if (themeBtn) {
+    const initial = document.documentElement.getAttribute('data-theme') || 'dark';
+    applyTheme(initial);
+    themeBtn.addEventListener('click', () => {
+      const current = document.documentElement.getAttribute('data-theme') || 'dark';
+      applyTheme(current === 'light' ? 'dark' : 'light');
+    });
+  }
+
   // Command Palette (Ctrl/Cmd + K)
   const backdrop = document.getElementById('obsPaletteBackdrop');
   const input = document.getElementById('obsPaletteInput');

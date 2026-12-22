@@ -53,6 +53,16 @@
           </div>
 
           <div>
+            <div class="d-flex justify-content-between align-items-center mb-1">
+              <label class="form-label mb-0">Attach Skills <small class="text-muted fw-normal">(auto-matched if none selected)</small></label>
+              <a href="{{ url_for('skills_page') }}" class="small text-decoration-none">Manage</a>
+            </div>
+            <div class="d-flex flex-wrap gap-1" id="agentSkillPills">
+              <span class="small text-muted">Loading skills...</span>
+            </div>
+          </div>
+
+          <div>
             <label for="agentGoalInput" class="form-label">Objective / Prompt</label>
             <textarea id="agentGoalInput" class="form-control" rows="4"
                       placeholder="e.g. Inspect connected device, generate an SSL pinning bypass script for OkHttp3 &amp; TrustManager, save it, and test it on the target package."></textarea>

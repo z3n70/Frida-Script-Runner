@@ -1,6 +1,6 @@
-{% set css_version = 'obs-20261222-4' %}
+{% set css_version = 'obs-20261223-1' %}
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark" data-bs-theme="dark">
 
 <head>
     {% block title %}
@@ -9,6 +9,14 @@
     <meta charset="UTF-8">
     <meta http-equiv="X-UA-Compatible" content="IE=edge">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <script>
+        (function () {
+            var saved = localStorage.getItem('fsr.theme');
+            var theme = (saved === 'light' || saved === 'dark') ? saved : 'dark';
+            document.documentElement.setAttribute('data-theme', theme);
+            document.documentElement.setAttribute('data-bs-theme', theme);
+        })();
+    </script>
 
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css"
         integrity="sha384-QWTKZyjpPEjISv5WaRU9OFeRpok6YctnYmDr5pNlyT2bRjXh0JMhjY6hW+ALEwIH" crossorigin="anonymous" />
@@ -30,7 +38,7 @@
 <body>
 
     <a class="obs-skip" href="#workspace">Skip to content</a>
-    <nav aria-label="Main navigation" class="navbar navbar-expand-lg navbar-dark obs-nav">
+    <nav aria-label="Main navigation" class="navbar navbar-expand-lg obs-nav">
         <div class="container-fluid px-3">
             <a class="navbar-brand d-flex align-items-center" href="{{ url_for('index') }}">
                 <img src="{{ url_for('static', filename='img/fsr_logo.png') }}" alt="FSR" width="26" height="26"
@@ -86,6 +94,11 @@
             </a>
         </div>
         <div class="obs-topbar-right">
+            <button type="button" class="obs-topbar-btn" id="obsThemeToggle" title="Toggle Light / Dark mode"
+                aria-label="Toggle Light or Dark mode">
+                <i class="bi bi-sun" id="obsThemeIcon" aria-hidden="true"></i>
+                <span class="d-none d-sm-inline" id="obsThemeLabel">Light</span>
+            </button>
             <button type="button" class="obs-topbar-btn" id="globalStatusRefreshBtn"
                 title="Refresh device &amp; Frida status">
                 <i class="bi bi-arrow-clockwise" aria-hidden="true"></i>

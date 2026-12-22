@@ -17,6 +17,7 @@ from fsr.devices import (
 )
 from fsr.llm_client import llm_chat
 from fsr.runner import run_frida_with_socketio
+from fsr.skills import format_skills_context, get_skill, list_skills, match_skills_for_goal
 from fsr.state import BASE_DIR, SCRIPTS_DIRECTORY, UPLOAD_FOLDER, log_to_fsr_logs, socketio
 
 TEMPLATES_DIR = os.path.join(BASE_DIR, "agents", "templates")
@@ -314,6 +315,27 @@ def _tool_get_ghidra_context(_args):
     return {"available": True, "context": ctx[:4500], "truncated": len(ctx) > 4500}
 
 
+def _tool_list_skills(_args):
+    """List available SKILL.md pentest playbooks."""
+    return {
+        "skills": [
+            {"id": s["id"], "name": s["name"], "platform": s["platform"], "description": s["description"]}
+            for s in list_skills()
+        ]
+    }
+
+
+def _tool_read_skill(args):
+    """Read full markdown playbook for a skill by id."""
+    sid = (args.get("skill_id") or args.get("id") or "").strip()
+    if not sid:
+        return {"error": "skill_id is required"}
+    sk = get_skill(sid)
+    if not sk:
+        return {"error": f"Skill not found: {sid}"}
+    return {"id": sk["id"], "name": sk["name"], "platform": sk["platform"], "content": sk["content"][:5000]}
+
+
 TOOL_SPECS = {
     "list_devices": {
         "fn": _tool_list_devices,
@@ -363,14 +385,23 @@ TOOL_SPECS = {
         "fn": _tool_get_ghidra_context,
         "desc": "Fetch binary analysis context (functions, strings, imports) from the local Ghidra MCP server. Args: {}",
     },
+    "list_skills": {
+        "fn": _tool_list_skills,
+        "desc": "List available SKILL.md pentest playbooks. Args: {}",
+    },
+    "read_skill": {
+        "fn": _tool_read_skill,
+        "desc": 'Read a SKILL.md playbook by id. Args: {"skill_id": "android-ssl-unpinning"}',
+    },
 }
 
 
-def _build_agent_system_prompt(preset, allowed_tools, target_package):
+def _build_agent_system_prompt(preset, allowed_tools, target_package, skill_ids=None):
     tool_lines = "\n".join(f"- {name}: {TOOL_SPECS[name]['desc']}" for name in allowed_tools if name in TOOL_SPECS)
     pkg_hint = f"\nTarget package specified by user: {target_package}" if target_package else ""
+    skills_section = format_skills_context(skill_ids)
     return (
-        f"{preset.get('system_prompt', '')}{pkg_hint}\n\n"
+        f"{preset.get('system_prompt', '')}{pkg_hint}{skills_section}\n\n"
         "You operate in a strict multi-step tool-calling loop. "
         "Available tools:\n"
         f"{tool_lines}\n\n"
@@ -497,7 +528,7 @@ def stop_agent_session(session_id):
     return True
 
 
-def start_agent_run(goal, preset_id="ssl_bypass", target_package="", max_steps=None, provider=None, model=None):
+def start_agent_run(goal, preset_id="ssl_bypass", target_package="", max_steps=None, provider=None, model=None, skill_ids=None):
     preset = get_agent_preset(preset_id) or {
         "id": "custom",
         "name": "General Pentest Agent",
@@ -506,7 +537,11 @@ def start_agent_run(goal, preset_id="ssl_bypass", target_package="", max_steps=N
         "system_prompt": "You are an autonomous Mobile Penetration Testing Agent inside Frida Script Runner.",
     }
     allowed_tools = [t for t in preset.get("tools", list(TOOL_SPECS.keys())) if t in TOOL_SPECS]
+    for skill_tool in ("list_skills", "read_skill"):
+        if skill_tool not in allowed_tools:
+            allowed_tools.append(skill_tool)
     steps_limit = max(1, min(12, int(max_steps or preset.get("max_steps", 6))))
+    active_skills = [s for s in (skill_ids or []) if s] or match_skills_for_goal(f"{preset.get('name', '')} {goal}", limit=2)
 
     session_id = uuid.uuid4().hex[:12]
     session = {
@@ -516,6 +551,7 @@ def start_agent_run(goal, preset_id="ssl_bypass", target_package="", max_steps=N
         "preset_name": preset["name"],
         "goal": goal,
         "target_package": target_package,
+        "skills": active_skills,
         "status": "running",
         "stop_requested": False,
         "events": [],
@@ -538,13 +574,14 @@ def start_agent_run(goal, preset_id="ssl_bypass", target_package="", max_steps=N
 
 
 def _run_agent_loop(session, preset, allowed_tools, max_steps, provider, model):
-    sys_prompt = _build_agent_system_prompt(preset, allowed_tools, session["target_package"])
+    sys_prompt = _build_agent_system_prompt(preset, allowed_tools, session["target_package"], session.get("skills"))
     messages = [{"role": "user", "content": f"Goal: {session['goal']}"}]
 
     _emit_event(session, "start", {
         "preset": preset["name"],
         "goal": session["goal"],
         "max_steps": max_steps,
+        "skills": session.get("skills", []),
     })
     log_to_fsr_logs(f"[AGENT:{preset['id']}] Started session {session['id']}: {session['goal'][:80]}")
 

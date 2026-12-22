@@ -13,6 +13,7 @@ from fsr import (  # noqa: E402, F401
     llm_routes,
     mobile_proxy_routes,
     runner,
+    skills_routes,
     sslpindetect_routes,
 )
 

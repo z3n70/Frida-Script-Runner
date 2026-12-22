@@ -1,6 +1,6 @@
 /* Shared Components, Forms, Alerts, and Workbench Controls */
 .terminal-fsr {
-  background: #100e17;
+  background: var(--obs-console-bg);
   border: 1px solid var(--obs-edge);
   border-radius: var(--obs-radius);
   height: 40vh;
@@ -14,13 +14,13 @@
 .align-terminal, .title-fsr { display: flex; align-items: center; gap: .45rem; }
 .title-fsr { font-weight: 600; font-size: .82rem; color: var(--obs-text); }
 .circle-red, .circle-yellow, .circle-green { width: 10px; height: 10px; border-radius: 50%; }
-.circle-red { background: #ff727f; }
-.circle-yellow { background: #ffc864; }
-.circle-green { background: #50d5a6; }
-.cli { padding: .5rem .75rem; background: #100e17; font-size: .82rem; }
+.circle-red { background: #ef4444; }
+.circle-yellow { background: #f59e0b; }
+.circle-green { background: #22c55e; }
+.cli { padding: .5rem .75rem; background: var(--obs-console-bg); font-size: .82rem; }
 .cli-content, .cli-content-terminal { width: 100%; max-height: 33vh; overflow: auto; }
 .credit { text-decoration: none; }
-.form-label { font-weight: 600; font-size: .8rem; color: #d7d0ea; }
+.form-label { font-weight: 600; font-size: .8rem; color: var(--obs-text); }
 
 /* Dark Surface Normalization (bridges legacy Bootstrap classes cleanly) */
 .obs-page .bg-white,
@@ -64,64 +64,63 @@
   border-color: var(--obs-edge-strong);
   color: var(--obs-text);
 }
-.obs-page .form-control::placeholder { color: #797191; }
+.obs-page .form-control::placeholder { color: var(--obs-muted); }
 .obs-page .form-control:focus,
 .obs-page .form-select:focus {
   background-color: var(--obs-bg);
   color: var(--obs-text);
   border-color: var(--obs-purple);
-  box-shadow: 0 0 0 3px rgba(184, 140, 255, 0.16);
+  box-shadow: 0 0 0 3px var(--obs-purple-soft);
 }
 .obs-page .form-select {
-  color-scheme: dark;
-  --bs-form-select-bg-img: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23c9bfda' stroke-width='2' d='m2 5 6 6 6-6'/%3E%3C/svg%3E");
-  background-image: var(--bs-form-select-bg-img);
+  color-scheme: inherit;
 }
 .obs-page .form-check-input {
   background-color: var(--obs-bg);
-  border-color: #6b6382;
+  border-color: var(--obs-edge-strong);
 }
 .obs-page .form-check-input:checked {
-  background-color: #7d52c4;
+  background-color: var(--obs-purple);
   border-color: var(--obs-purple);
 }
 
 /* Buttons */
 .obs-page .btn-primary {
   background: var(--obs-purple);
-  color: #130f1e;
+  color: var(--obs-btn-primary-text);
   border-color: transparent;
   font-weight: 600;
 }
-.obs-page .btn-primary:hover { background: var(--obs-purple-hover); color: #130f1e; }
-.obs-page .btn-primary:disabled { background: #6b5394; color: #1a1526; opacity: .65; }
+.obs-page .btn-primary:hover { background: var(--obs-purple-hover); color: var(--obs-btn-primary-text); }
+.obs-page .btn-primary:disabled { background: var(--obs-purple); color: var(--obs-btn-primary-text); opacity: .55; }
 .obs-page .btn-outline-primary {
   --bs-btn-color: var(--obs-purple);
-  --bs-btn-border-color: rgba(184, 140, 255, 0.45);
-  --bs-btn-hover-bg: rgba(184, 140, 255, 0.16);
-  --bs-btn-hover-color: #fff;
+  --bs-btn-border-color: var(--obs-purple);
+  --bs-btn-hover-bg: var(--obs-purple-soft);
+  --bs-btn-hover-color: var(--obs-purple);
   --bs-btn-hover-border-color: var(--obs-purple);
-  --bs-btn-active-bg: #5a3891;
+  --bs-btn-active-bg: var(--obs-purple);
   --bs-btn-active-border-color: var(--obs-purple);
   --bs-btn-active-color: #fff;
 }
 .obs-page .btn-outline-secondary {
-  --bs-btn-color: #c6bdd9;
+  --bs-btn-color: var(--obs-nav-text);
   --bs-btn-border-color: var(--obs-edge-strong);
   --bs-btn-hover-bg: var(--obs-surface-hover);
-  --bs-btn-hover-color: #fff;
+  --bs-btn-hover-color: var(--obs-text);
 }
 .obs-page .btn-outline-light {
-  --bs-btn-color: #d7d0ea;
+  --bs-btn-color: var(--obs-nav-text);
   --bs-btn-border-color: var(--obs-edge-strong);
   --bs-btn-hover-bg: var(--obs-surface-hover);
-  --bs-btn-hover-color: #fff;
+  --bs-btn-hover-color: var(--obs-text);
 }
 .obs-page .btn-success {
-  background: #229a70;
+  background: var(--obs-green);
   border-color: transparent;
+  color: #fff;
 }
-.obs-page .btn-success:hover { background: #2ab383; }
+.obs-page .btn-success:hover { filter: brightness(1.06); }
 
 /* Alerts, Tabs, Badges, File Inputs */
 .obs-page .alert {
@@ -133,15 +132,15 @@
 .obs-page .alert-danger { border-left-color: var(--obs-red); }
 .obs-page .alert-warning { border-left-color: var(--obs-amber); }
 .obs-page .alert-success { border-left-color: var(--obs-green); }
-.obs-page .btn-close { filter: invert(1); }
+[data-theme="dark"] .obs-page .btn-close { filter: invert(1); }
 .obs-page .nav-tabs {
   border-bottom-color: var(--obs-edge);
   --bs-nav-tabs-link-active-color: var(--obs-purple);
   --bs-nav-tabs-link-active-bg: var(--obs-panel);
   --bs-nav-tabs-link-active-border-color: var(--obs-edge) var(--obs-edge) var(--obs-panel);
 }
-.obs-page .nav-pills { --bs-nav-pills-link-active-bg: #553483; }
-.obs-page .badge.bg-primary { background: #51357a !important; }
+.obs-page .nav-pills { --bs-nav-pills-link-active-bg: var(--obs-purple); }
+.obs-page .badge.bg-primary { background: var(--obs-badge-bg) !important; color: var(--obs-badge-text) !important; }
 .obs-page pre { color: var(--obs-text); }
 .obs-page #apkFile::before { content: none; }
 .obs-page #apkFile::-webkit-file-upload-button { visibility: visible; }
@@ -270,8 +269,9 @@
 }
 .obs-tab-btn:hover { color: var(--obs-text); }
 .obs-tab-btn.is-active {
-  color: #fff;
+  color: var(--obs-text);
   border-bottom-color: var(--obs-purple);
+  font-weight: 600;
 }
 .obs-tab-btn i { font-size: .85rem; }
 .obs-tab-badge {
@@ -335,7 +335,7 @@
   align-items: center;
   gap: 6px;
   padding: 6px 8px;
-  background: #13111c;
+  background: var(--obs-surface);
   border-bottom: 1px solid var(--obs-edge);
   flex: none;
 }
@@ -379,7 +379,7 @@
   flex: 1 1 auto;
   min-height: 240px;
   overflow-y: auto;
-  background: #0d0b14;
+  background: var(--obs-console-bg);
   padding: 10px 12px;
   font-family: ui-monospace, "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
   font-size: .8rem;
@@ -433,7 +433,7 @@
   flex: 1 1 auto;
   overflow-y: auto;
   padding: 12px;
-  background: #0d0b14;
+  background: var(--obs-console-bg);
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -520,7 +520,7 @@
   background: var(--obs-panel);
 }
 .obs-agent-step.is-tool { border-left-color: var(--obs-amber); }
-.obs-agent-step.is-result { border-left-color: #6ea8fe; background: #12101a; }
+.obs-agent-step.is-result { border-left-color: var(--obs-purple); background: var(--obs-surface); }
 .obs-agent-step.is-final { border-left-color: var(--obs-green); }
 .obs-agent-step.is-error { border-left-color: var(--obs-red); }
 .obs-agent-step-head {

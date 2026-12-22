@@ -7,6 +7,7 @@ SIDEBAR_GROUPS = (
     )),
     ("AI & Agents", (
         ("agent_page", "robot", "Pentest Agent"),
+        ("skills_page", "journal-code", "Skills"),
         ("llm_page", "cpu", "LLM Studio"),
     )),
     ("Applications", (

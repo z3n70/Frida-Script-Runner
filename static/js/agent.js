@@ -7,6 +7,12 @@
   let presets = [];
   let selectedPresetId = null;
   let activeSessionId = null;
+  let availableSkills = [];
+  let selectedSkillIds = new Set();
+  const urlSkill = new URLSearchParams(window.location.search).get('skill');
+  if (urlSkill) selectedSkillIds.add(urlSkill);
+
+  const skillPills = document.getElementById('agentSkillPills');
 
   const presetGrid = document.getElementById('agentPresetGrid');
   const presetCount = document.getElementById('agentPresetCount');
@@ -134,6 +140,39 @@
     });
   }
 
+  function renderSkillPills() {
+    if (!skillPills) return;
+    skillPills.innerHTML = '';
+    if (!availableSkills.length) {
+      skillPills.innerHTML = '<span class="small text-muted">No skills found.</span>';
+      return;
+    }
+    availableSkills.forEach((sk) => {
+      const pill = document.createElement('button');
+      pill.type = 'button';
+      const active = selectedSkillIds.has(sk.id);
+      pill.className = 'obs-mini-btn' + (active ? ' is-active' : '');
+      pill.title = sk.description || sk.name;
+      pill.innerHTML = `<i class="bi bi-journal-code"></i> ${sk.name}`;
+      pill.onclick = () => {
+        if (selectedSkillIds.has(sk.id)) selectedSkillIds.delete(sk.id);
+        else selectedSkillIds.add(sk.id);
+        renderSkillPills();
+      };
+      skillPills.appendChild(pill);
+    });
+  }
+
+  function loadSkills() {
+    fetch('/api/skills')
+      .then((r) => r.json())
+      .then((data) => {
+        if (!data.success) return;
+        availableSkills = data.skills || [];
+        renderSkillPills();
+      });
+  }
+
   function loadPresets() {
     fetch('/api/agent/presets')
       .then((r) => r.json())
@@ -206,7 +245,8 @@
   function renderEvent(ev) {
     if (ev.type === 'start') {
       setStatus('Running', 'bg-success');
-      appendStepCard(`Started · ${ev.preset} (max ${ev.max_steps} steps)`, ev.goal, 'start');
+      const skillNote = ev.skills && ev.skills.length ? ` · Skills: ${ev.skills.join(', ')}` : '';
+      appendStepCard(`Started · ${ev.preset} (max ${ev.max_steps} steps)${skillNote}`, ev.goal, 'start');
     } else if (ev.type === 'thinking') {
       setStatus(`Step ${ev.step}/${ev.max_steps}`, 'bg-primary');
     } else if (ev.type === 'thought') {
@@ -306,6 +346,7 @@
         preset_id: selectedPresetId || 'ssl_bypass',
         package: pkgInput.value.trim(),
         max_steps: parseInt(maxStepsInput.value, 10) || 6,
+        skill_ids: Array.from(selectedSkillIds),
       }),
     })
       .then((r) => r.json())
@@ -392,5 +433,6 @@
   });
 
   loadPresets();
+  loadSkills();
   loadSessions();
 })();

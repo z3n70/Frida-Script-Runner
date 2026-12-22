@@ -59,6 +59,7 @@ def api_agent_run():
         max_steps=data.get("max_steps"),
         provider=data.get("provider"),
         model=data.get("model"),
+        skill_ids=data.get("skill_ids"),
     )
     return jsonify({"success": True, "session_id": session["id"]})
 

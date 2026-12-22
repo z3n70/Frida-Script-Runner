@@ -23,6 +23,23 @@
   const chatInput = document.getElementById('llmChatInput');
   const sendBtn = document.getElementById('llmSendBtn');
   const clearChatBtn = document.getElementById('llmClearChatBtn');
+  const skillSelect = document.getElementById('llmSkillSelect');
+
+  function loadSkillsForChat() {
+    if (!skillSelect) return;
+    fetch('/api/skills')
+      .then((r) => r.json())
+      .then((data) => {
+        if (!data.success) return;
+        skillSelect.innerHTML = '<option value="">No skill attached</option>';
+        (data.skills || []).forEach((sk) => {
+          const opt = document.createElement('option');
+          opt.value = sk.id;
+          opt.textContent = `Skill: ${sk.name}`;
+          skillSelect.appendChild(opt);
+        });
+      });
+  }
 
   function showFeedback(msg, kind) {
     feedbackEl.style.display = 'block';
@@ -236,6 +253,7 @@
         provider: providerSel.value,
         model: modelInput.value.trim(),
         system_prompt: sysPromptInput.value.trim(),
+        skill_ids: skillSelect && skillSelect.value ? [skillSelect.value] : [],
       }),
     })
       .then((r) => r.json())
@@ -264,4 +282,5 @@
   });
 
   loadConfig();
+  loadSkillsForChat();
 })();

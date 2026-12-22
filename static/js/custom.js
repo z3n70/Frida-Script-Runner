@@ -83,39 +83,63 @@ function applyConsoleFilter() {
   }
 }
 
-// Initialize Monaco Editor with custom Obsidian Workbench theme
+// Initialize Monaco Editor with matching Light / Dark workbench themes
 if (typeof require !== 'undefined') {
   require.config({ paths: { 'vs': 'https://cdnjs.cloudflare.com/ajax/libs/monaco-editor/0.34.1/min/vs' }});
   require(['vs/editor/editor.main'], function() {
     var container = document.getElementById('monacoEditorContainer');
     if (container) {
-      monaco.editor.defineTheme('obsidian-workbench', {
+      monaco.editor.defineTheme('fsr-dark', {
         base: 'vs-dark',
         inherit: true,
         rules: [
-          { token: 'comment', foreground: '6e6685', fontStyle: 'italic' },
-          { token: 'keyword', foreground: 'c79bff' },
-          { token: 'string', foreground: '75e6b8' },
-          { token: 'number', foreground: 'ffc864' },
-          { token: 'identifier', foreground: 'efecf8' }
+          { token: 'comment', foreground: '6b7280', fontStyle: 'italic' },
+          { token: 'keyword', foreground: '93c5fd' },
+          { token: 'string', foreground: '6ee7b7' },
+          { token: 'number', foreground: 'fcd34d' },
+          { token: 'identifier', foreground: 'e6e9ef' }
         ],
         colors: {
-          'editor.background': '#0d0b14',
-          'editor.foreground': '#efecf8',
-          'editorLineNumber.foreground': '#5a5370',
-          'editorLineNumber.activeForeground': '#b88cff',
-          'editor.lineHighlightBackground': '#1a1726',
-          'editor.selectionBackground': '#3d2d5c',
-          'editorCursor.foreground': '#b88cff',
-          'editorGutter.background': '#0d0b14',
-          'editorWidget.background': '#16141f',
-          'editorWidget.border': '#322d42'
+          'editor.background': '#0b0d10',
+          'editor.foreground': '#e6e9ef',
+          'editorLineNumber.foreground': '#4b5563',
+          'editorLineNumber.activeForeground': '#93c5fd',
+          'editor.lineHighlightBackground': '#141820',
+          'editor.selectionBackground': '#1e3a5f',
+          'editorCursor.foreground': '#3b82f6',
+          'editorGutter.background': '#0b0d10',
+          'editorWidget.background': '#14171c',
+          'editorWidget.border': '#262b36'
         }
       });
+      monaco.editor.defineTheme('fsr-light', {
+        base: 'vs',
+        inherit: true,
+        rules: [
+          { token: 'comment', foreground: '6b7280', fontStyle: 'italic' },
+          { token: 'keyword', foreground: '1d4ed8' },
+          { token: 'string', foreground: '15803d' },
+          { token: 'number', foreground: 'b45309' },
+          { token: 'identifier', foreground: '111827' }
+        ],
+        colors: {
+          'editor.background': '#fafbfc',
+          'editor.foreground': '#111827',
+          'editorLineNumber.foreground': '#9ca3af',
+          'editorLineNumber.activeForeground': '#2563eb',
+          'editor.lineHighlightBackground': '#f1f5f9',
+          'editor.selectionBackground': '#dbeafe',
+          'editorCursor.foreground': '#2563eb',
+          'editorGutter.background': '#fafbfc',
+          'editorWidget.background': '#ffffff',
+          'editorWidget.border': '#d1d5db'
+        }
+      });
+      var initialTheme = document.documentElement.getAttribute('data-theme') === 'light' ? 'fsr-light' : 'fsr-dark';
       window.monacoEditor = monaco.editor.create(container, {
         value: document.getElementById('scriptContent').value || "",
         language: 'javascript',
-        theme: 'obsidian-workbench',
+        theme: initialTheme,
         automaticLayout: true,
         minimap: { enabled: false },
         fontSize: 13,
@@ -123,6 +147,10 @@ if (typeof require !== 'undefined') {
         padding: { top: 10, bottom: 10 },
         scrollBeyondLastLine: false,
         smoothScrolling: true
+      });
+      window.addEventListener('fsr:theme-change', function (e) {
+        var next = (e.detail && e.detail.theme === 'light') ? 'fsr-light' : 'fsr-dark';
+        monaco.editor.setTheme(next);
       });
       window.monacoEditor.onDidChangeModelContent(() => {
         document.getElementById("scriptContent").value = window.monacoEditor.getValue();

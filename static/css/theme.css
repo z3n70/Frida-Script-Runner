@@ -1,46 +1,75 @@
-/* Obsidian Workbench Design Tokens */
-:root {
-  --obs-bg: #0e0d14;
-  --obs-panel: #16141f;
-  --obs-surface: #1e1b2a;
-  --obs-surface-hover: #272336;
-  --obs-edge: rgba(255, 255, 255, 0.085);
+/* Clean Technical Workbench Tokens — Dark & Light Mode */
+:root,
+[data-theme="dark"] {
+  --obs-bg: #0d0f12;
+  --obs-panel: #14171c;
+  --obs-surface: #1b1f27;
+  --obs-surface-hover: #242934;
+  --obs-console-bg: #0b0d10;
+  --obs-active-bg: #222733;
+  --obs-edge: rgba(255, 255, 255, 0.08);
   --obs-edge-strong: rgba(255, 255, 255, 0.16);
-  --obs-text: #efecf8;
-  --obs-muted: #9e96b5;
-  --obs-purple: #b88cff;
-  --obs-purple-soft: rgba(184, 140, 255, 0.14);
-  --obs-purple-hover: #cfaeff;
-  --obs-green: #50d5a6;
-  --obs-red: #ff727f;
-  --obs-amber: #ffc864;
+  --obs-text: #e6e9ef;
+  --obs-nav-text: #a9b1c2;
+  --obs-muted: #828b9d;
+  --obs-purple: #3b82f6;
+  --obs-purple-soft: rgba(59, 130, 246, 0.14);
+  --obs-purple-hover: #60a5fa;
+  --obs-btn-primary-text: #ffffff;
+  --obs-badge-bg: #25334a;
+  --obs-badge-text: #93c5fd;
+  --obs-green: #22c55e;
+  --obs-red: #ef4444;
+  --obs-amber: #f59e0b;
+  --obs-scroll-thumb: #2f3644;
+  --obs-scroll-hover: #444e61;
   --obs-rail: 224px;
   --obs-topbar-h: 44px;
   --obs-radius: 8px;
+  color-scheme: dark;
 }
 
-html { color-scheme: dark; }
+[data-theme="light"] {
+  --obs-bg: #f4f6f8;
+  --obs-panel: #ffffff;
+  --obs-surface: #f8f9fb;
+  --obs-surface-hover: #eef1f5;
+  --obs-console-bg: #fafbfc;
+  --obs-active-bg: #e9eef6;
+  --obs-edge: rgba(15, 23, 42, 0.09);
+  --obs-edge-strong: rgba(15, 23, 42, 0.18);
+  --obs-text: #111827;
+  --obs-nav-text: #4b5563;
+  --obs-muted: #6b7280;
+  --obs-purple: #2563eb;
+  --obs-purple-soft: rgba(37, 99, 235, 0.1);
+  --obs-purple-hover: #1d4ed8;
+  --obs-btn-primary-text: #ffffff;
+  --obs-badge-bg: #e0ecff;
+  --obs-badge-text: #1d4ed8;
+  --obs-green: #16a34a;
+  --obs-red: #dc2626;
+  --obs-amber: #d97706;
+  --obs-scroll-thumb: #cbd5e1;
+  --obs-scroll-hover: #94a3b8;
+  color-scheme: light;
+}
 
 body {
   margin: 0;
   background: var(--obs-bg);
   color: var(--obs-text);
-  color-scheme: dark;
   animation: none;
   font: 13.5px/1.5 -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
-  scrollbar-color: #3f3852 var(--obs-bg);
+  scrollbar-color: var(--obs-scroll-thumb) var(--obs-bg);
   --bs-body-color: var(--obs-text);
-  --bs-body-color-rgb: 239, 236, 248;
   --bs-body-bg: var(--obs-bg);
   --bs-border-color: var(--obs-edge);
   --bs-secondary-color: var(--obs-muted);
   --bs-secondary-bg: var(--obs-surface);
   --bs-tertiary-bg: var(--obs-surface);
-  --bs-emphasis-color: #faf8ff;
-  --bs-link-color-rgb: 195, 163, 255;
-  --bs-link-hover-color-rgb: 226, 207, 255;
-  --bs-primary-rgb: 184, 140, 255;
+  --bs-emphasis-color: var(--obs-text);
   --bs-heading-color: var(--obs-text);
 }
 
@@ -55,5 +84,5 @@ pre, .wraptext {
 
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-track { background: transparent; }
-::-webkit-scrollbar-thumb { background: #352f47; border-radius: 999px; }
-::-webkit-scrollbar-thumb:hover { background: #4c4366; }
+::-webkit-scrollbar-thumb { background: var(--obs-scroll-thumb); border-radius: 999px; }
+::-webkit-scrollbar-thumb:hover { background: var(--obs-scroll-hover); }
