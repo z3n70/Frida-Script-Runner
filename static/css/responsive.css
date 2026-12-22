@@ -30,3 +30,13 @@
   .obs-page .btn-group { flex-wrap:wrap; }
   .obs-page .card-header { flex-wrap:wrap; gap:.6rem; }
 }
+
+@media (max-width: 575px) {
+  .obs-page { padding:.8rem; }
+  .obs-nav .navbar-brand { font-size:.92rem; }
+  .connection-view { padding-top:4vh; }
+  .connection-view .usb-status-header { padding:.8rem; gap:.5rem; }
+  .connection-view .usb-status-content { padding:1rem; }
+  .connection-view .no-device-message p:first-of-type { font-size:1.1rem; }
+  .obs-page .btn, .obs-page .form-control, .obs-page .form-select { min-height:40px; }
+}

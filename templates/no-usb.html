@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 
 {% block title %}
-    <title>Frida Script Runner | Dashboard</title>
+    <title>Frida Script Runner | Device connection</title>
 {% endblock %}
 
 {% block page_styles %}
@@ -10,18 +10,12 @@
 
 {% block body %}
 
-    <div class="dashboard-container">
-        <div class="dashboard-header">
-            <img src="{{ url_for('static', filename='img/FSR-logo.png') }}" alt="FSR Logo" class="dashboard-logo">
-            <h1 class="dashboard-title">Frida Script Runner</h1>
-            <p class="dashboard-subtitle">Choose a feature to get started</p>
-        </div>
-        
+    <div class="dashboard-container connection-view">
         <div class="usb-status-container" id="usbStatusContainer">
             <div class="usb-status-header">
                 <i class="bi bi-usb-symbol"></i>
-                <span class="usb-status-title">USB Device Monitor</span>
-                <span class="usb-status-indicator" id="statusIndicator">
+                <span class="usb-status-title">Device connection</span>
+                <span class="usb-status-indicator" id="statusIndicator" role="status">
                     <span class="status-dot" id="statusDot"></span>
                     <span id="statusText">Scanning...</span>
                 </span>
@@ -35,7 +29,7 @@
                     <select id="deviceSelect" class="device-select">
                         <option value="">Loading devices...</option>
                     </select>
-                    <button id="refreshDevicesBtn" class="refresh-devices-btn" title="Refresh devices">
+                    <button id="refreshDevicesBtn" class="refresh-devices-btn" title="Refresh devices" aria-label="Refresh devices">
                         <i class="bi bi-arrow-clockwise"></i>
                     </button>
                 </div>
@@ -44,80 +38,6 @@
                 <div class="status-loading">
                     <div class="spinner"></div>
                     <p>Checking for connected devices...</p>
-                </div>
-            </div>
-        </div>
-        
-        <div class="dashboard-cards-scroll">
-            <div class="dashboard-cards">
-                <div class="dashboard-card" onclick="window.location.href='/'">
-                <div class="card-icon">
-                    <i class="bi bi-terminal"></i>
-                </div>
-                <h3 class="card-title">Frida Script Runner</h3>
-                <p class="card-description">Run and manage Frida scripts on connected devices</p>
-                </div>
-                <div class="dashboard-card" onclick="window.location.href='/sslpindec'">
-                <div class="card-icon">
-                    <i class="bi bi-phone"></i>
-                </div>
-                <h3 class="card-title">SSL Pinning Detector</h3>
-                <p class="card-description">Detect SSL Pinning on your application</p>
-                </div>
-                <div class="dashboard-card" onclick="window.location.href='/features'">
-                <div class="card-icon">
-                    <i class="bi bi-grid-3x3-gap"></i>
-                </div>
-                <h3 class="card-title">APK & IPA Dump</h3>
-                <p class="card-description">Dump APK & IPA from device</p>
-                </div>
-                
-                <div class="dashboard-card" onclick="window.location.href='#apk-analyzer'">
-                <div class="card-icon">
-                    <i class="bi bi-file-earmark-binary"></i>
-                </div>
-                <h3 class="card-title">APK & IPA Analyzer</h3>
-                <p class="card-description">Analyze APK & IPA files and extract information</p>
-                </div>
-                
-                <div class="dashboard-card" onclick="window.location.href='/apk-downloader'">
-                <div class="card-icon">
-                    <i class="bi bi-download"></i>
-                </div>
-                <h3 class="card-title">APK & IPA Downloader</h3>
-                <p class="card-description">Download APK & IPA files from connected devices</p>
-                </div>
-
-                <div class="dashboard-card" onclick="window.location.href='/mobile-proxy'">
-                <div class="card-icon">
-                    <i class="bi bi-globe2"></i>
-                </div>
-                <h3 class="card-title">Mobile Proxy</h3>
-                <p class="card-description">Configure and manage Proxy settings</p>
-                </div>
-                
-                <div class="dashboard-card" onclick="window.location.href='/adb-gui'">
-                <div class="card-icon">
-                    <i class="bi bi-gear"></i>
-                </div>
-                <h3 class="card-title">ADB GUI</h3>
-                <p class="card-description">Configure and manage ADB GUI</p>
-                </div>
-                
-                <div class="dashboard-card" onclick="window.location.href='#terminal'">
-                <div class="card-icon">
-                    <i class="bi bi-terminal-fill"></i>
-                </div>
-                <h3 class="card-title">Terminal</h3>
-                <p class="card-description">Run and manage Frida scripts on connected devices</p>
-                </div>
-                
-                <div class="dashboard-card" onclick="window.location.href='#settings'">
-                <div class="card-icon">
-                    <i class="bi bi-sliders"></i>
-                </div>
-                <h3 class="card-title">Settings</h3>
-                <p class="card-description">Application settings and preferences</p>
                 </div>
             </div>
         </div>
@@ -296,13 +216,13 @@
                 lastDeviceCount = data.device_count;
             } else {
                 statusDot.className = 'status-dot status-disconnected';
-                statusText.textContent = 'No Device Connected';
+                statusText.textContent = 'Disconnected';
                 
                 statusContent.innerHTML = `
                     <div class="no-device-message">
-                        <i class="bi bi-usb-drive"></i>
-                        <p>Please connect your Android or iOS device via USB</p>
-                        <p class="help-text">Make sure USB debugging is enabled and device is properly connected</p>
+                        <i class="bi bi-phone" aria-hidden="true"></i>
+                        <p>Connect your device via USB</p>
+                        <p class="help-text">Connect an Android or iOS device. Its status will update automatically.</p>
                     </div>
                 `;
                 

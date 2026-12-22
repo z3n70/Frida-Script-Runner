@@ -3,13 +3,11 @@
 .dashboard-header { margin-bottom:1.25rem; }
 .dashboard-logo { display:none; }
 .dashboard-subtitle,.card-description,.device-details,.help-text { color:#bcb5ce; margin:0; }
-.dashboard-cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr)); gap:1rem; }
+.dashboard-cards { display:grid; grid-template-columns:minmax(0,1fr); }
 .dashboard-card,.usb-status-container {
   padding:1.25rem; border:1px solid var(--obs-edge); border-radius:10px;
   background:var(--obs-panel); min-width:0; overflow-wrap:anywhere;
 }
-.dashboard-card[onclick] { cursor:pointer; }
-.dashboard-card[onclick]:hover { border-color:var(--obs-purple); background:#252033; }
 .card-icon,.device-icon,.usb-status-header i { color:var(--obs-purple); font-size:1.3rem; }
 .dashboard-card .card-title { font-size:1rem; margin:.65rem 0; }
 .usb-status-container { margin-bottom:1.25rem; }
@@ -40,3 +38,20 @@
 .single-card { max-width:800px; }
 .form-group label { margin-bottom:.4rem; }
 .dashboard-footer { font-size:.8rem; }
+
+.connection-view { max-width:680px; padding-top:clamp(1rem,15vh,10rem); }
+.connection-view .usb-status-container { padding:0; }
+.connection-view .usb-status-header { padding:1rem 1.25rem; border-bottom:1px solid var(--obs-edge); }
+.connection-view .usb-status-indicator { font-size:.8rem; color:#ccc5dd; gap:.45rem; }
+.connection-view .usb-status-content { padding:1.25rem; margin:0; }
+.connection-view .device-selector-container { padding:0 1.25rem; }
+.connection-view .status-loading, .connection-view .no-device-message {
+  min-height:230px; display:flex; flex-direction:column; align-items:center;
+  justify-content:center; gap:.65rem; text-align:center;
+}
+.connection-view .no-device-message i {
+  color:var(--obs-purple); background:#342942; border-radius:16px; font-size:2rem;
+  display:grid; place-items:center; width:64px; height:64px; margin-bottom:.55rem;
+}
+.connection-view .no-device-message p:first-of-type { font-size:1.25rem; font-weight:600; }
+.connection-view .help-text { max-width:36ch; line-height:1.65; }
