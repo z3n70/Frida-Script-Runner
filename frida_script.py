@@ -1,3 +1,4 @@
+from fsr_navigation import SIDEBAR_GROUPS
 from androidkit.apk.sources import ApkPure
 from flask import Flask, render_template, request, jsonify, send_file, abort, after_this_request
 from flask_socketio import SocketIO
@@ -60,6 +61,7 @@ parser.add_argument('-v', '--verbose', action='store_true', help='Show the Frida
 args = parser.parse_args()
 
 app = Flask(__name__)
+app.jinja_env.globals["sidebar_groups"] = SIDEBAR_GROUPS
 socketio = SocketIO(app)
 process = None
 frida_output_buffer = []
