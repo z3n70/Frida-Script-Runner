@@ -10,6 +10,7 @@ import requests
 import wget
 from flask import jsonify, render_template, request
 
+from fsr import state
 from fsr.state import app, log_to_fsr_logs
 from fsr.devices import (
     check_frida_versions,
@@ -27,6 +28,17 @@ from fsr.devices import (
     run_adb_push_command,
     there_is_adb_and_devices,
 )
+
+
+@app.route('/api/devices/active', methods=['GET', 'POST'])
+def api_active_device():
+    """Get or set the globally selected target device ID (serial/UDID)."""
+    if request.method == 'POST':
+        data = request.get_json(silent=True) or {}
+        dev_id = (data.get('device_id') or '').strip()
+        state.selected_device_id = dev_id or None
+        return jsonify({'success': True, 'device_id': state.selected_device_id})
+    return jsonify({'success': True, 'device_id': state.selected_device_id})
 
 
 @app.route('/frida-server-manager')

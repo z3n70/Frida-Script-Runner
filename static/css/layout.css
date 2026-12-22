@@ -163,6 +163,22 @@
   color: var(--obs-text);
 }
 .obs-status-pill i { color: var(--obs-muted); font-size: .82rem; }
+.obs-device-switcher { padding-right: .35rem; }
+.obs-device-select {
+  background: transparent;
+  border: 0;
+  color: var(--obs-text);
+  font-size: .76rem;
+  font-weight: 500;
+  outline: none;
+  cursor: pointer;
+  max-width: 195px;
+  text-overflow: ellipsis;
+}
+.obs-device-select option {
+  background: var(--obs-panel);
+  color: var(--obs-text);
+}
 .obs-dot {
   width: 7px;
   height: 7px;

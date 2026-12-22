@@ -24,6 +24,7 @@ current_script_path = None
 last_frida_command = None
 process_input_lock = threading.Lock()
 verbose = False
+selected_device_id = None
 
 SCRIPTS_DIRECTORY = os.path.join(BASE_DIR, "scripts")
 GADGET_CACHE_DIR = os.path.join(BASE_DIR, "frida-gadget", "android")

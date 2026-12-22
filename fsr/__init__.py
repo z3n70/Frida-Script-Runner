@@ -10,6 +10,7 @@ from fsr import (  # noqa: E402, F401
     codeshare,
     frida_server,
     gadget,
+    inspector,
     llm_routes,
     mobile_proxy_routes,
     runner,

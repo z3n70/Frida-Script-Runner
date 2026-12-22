@@ -383,24 +383,76 @@
     timeline.innerHTML = '<div class="obs-chat-empty"><i class="bi bi-robot"></i><p class="mb-0">Timeline cleared.</p></div>';
   });
 
-  loadPkgsBtn.addEventListener('click', () => {
-    loadPkgsBtn.disabled = true;
+  const PKG_CACHE_KEY = 'fsr.cachedPackages';
+  const PKG_SELECTED_KEY = 'fsr.selectedPackage';
+  const PKG_CACHE_TTL_MS = 120000;
+
+  function renderAgentPackageDatalist(packages, saveToCache = true) {
+    if (!pkgList) return;
+    pkgList.innerHTML = '';
+    packages.forEach((p) => {
+      const parts = p.split(' - ');
+      const opt = document.createElement('option');
+      opt.value = parts.length >= 2 ? parts[1] : p;
+      opt.label = p;
+      pkgList.appendChild(opt);
+    });
+    if (pkgInput && !pkgInput.value) {
+      const savedPkg = sessionStorage.getItem(PKG_SELECTED_KEY);
+      if (savedPkg) pkgInput.value = savedPkg;
+    }
+    if (saveToCache && packages.length > 0) {
+      try {
+        sessionStorage.setItem(PKG_CACHE_KEY, JSON.stringify({ ts: Date.now(), packages }));
+      } catch (e) {}
+    }
+  }
+
+  function fetchAgentPackages(silent = false) {
+    if (!silent && loadPkgsBtn) loadPkgsBtn.disabled = true;
     fetch('/get-packages')
       .then((r) => r.json())
       .then((data) => {
         if (data.success && Array.isArray(data.packages)) {
-          pkgList.innerHTML = '';
-          data.packages.forEach((p) => {
-            const parts = p.split(' - ');
-            const opt = document.createElement('option');
-            opt.value = parts.length >= 2 ? parts[1] : p;
-            opt.label = p;
-            pkgList.appendChild(opt);
-          });
+          renderAgentPackageDatalist(data.packages, true);
         }
       })
-      .finally(() => { loadPkgsBtn.disabled = false; });
-  });
+      .catch(() => {})
+      .finally(() => {
+        if (!silent && loadPkgsBtn) loadPkgsBtn.disabled = false;
+      });
+  }
+
+  function initAgentPackages() {
+    let restored = false;
+    let fresh = false;
+    try {
+      const raw = sessionStorage.getItem(PKG_CACHE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && Array.isArray(parsed.packages) && parsed.packages.length > 0) {
+          renderAgentPackageDatalist(parsed.packages, false);
+          restored = true;
+          fresh = (Date.now() - (parsed.ts || 0)) < PKG_CACHE_TTL_MS;
+        }
+      }
+    } catch (e) {}
+
+    if (!restored) {
+      fetchAgentPackages(false);
+    } else if (!fresh) {
+      fetchAgentPackages(true);
+    }
+  }
+
+  loadPkgsBtn.addEventListener('click', () => fetchAgentPackages(false));
+  if (pkgInput) {
+    pkgInput.addEventListener('change', () => {
+      if (pkgInput.value.trim()) {
+        try { sessionStorage.setItem(PKG_SELECTED_KEY, pkgInput.value.trim()); } catch (e) {}
+      }
+    });
+  }
 
   newPresetBtn.addEventListener('click', () => openPresetModal(null));
 
@@ -435,4 +487,6 @@
   loadPresets();
   loadSkills();
   loadSessions();
+  initAgentPackages();
+  window.addEventListener('fsr:device-change', () => fetchAgentPackages(false));
 })();

@@ -1,7 +1,7 @@
 /* Shared shell interactions: global device/Frida status bar + Command Palette */
 (function () {
   const deviceDot = document.getElementById('globalDeviceDot');
-  const deviceText = document.getElementById('globalDeviceText');
+  const deviceSelect = document.getElementById('globalDeviceSelect');
   const fridaDot = document.getElementById('globalFridaDot');
   const fridaText = document.getElementById('globalFridaText');
   const refreshBtn = document.getElementById('globalStatusRefreshBtn');
@@ -13,26 +13,66 @@
     el.className = 'obs-dot' + (state ? ' ' + state : '');
   }
 
-  function pollGlobalStatus() {
-    if (!deviceText || !fridaText) return;
+  function syncActiveDeviceToServer(deviceId) {
+    fetch('/api/devices/active', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ device_id: deviceId || '' }),
+    }).catch(() => {});
+  }
 
-    fetch('/check-device-status')
+  if (deviceSelect) {
+    deviceSelect.addEventListener('change', () => {
+      const val = deviceSelect.value;
+      if (val) {
+        sessionStorage.setItem('selectedDevice', val);
+      } else {
+        sessionStorage.removeItem('selectedDevice');
+      }
+      // Clear package cache so Script Runner / Agent re-fetches packages for the newly selected device
+      sessionStorage.removeItem('fsr.cachedPackages');
+      sessionStorage.removeItem('fsr.selectedPackage');
+      syncActiveDeviceToServer(val);
+      window.dispatchEvent(new CustomEvent('fsr:device-change', { detail: { deviceId: val } }));
+    });
+  }
+
+  function pollGlobalStatus() {
+    if (!deviceSelect || !fridaText) return;
+
+    fetch('/api/devices/list')
       .then((res) => (res.ok ? res.json() : Promise.reject(res.status)))
       .then((data) => {
-        if (data && data.connected && data.device_count > 0 && Array.isArray(data.devices) && data.devices.length) {
-          const first = data.devices[0];
-          const label = first.model || first.type || 'Device';
-          const extra = data.device_count > 1 ? ` (+${data.device_count - 1})` : '';
+        const devices = (data && data.success && Array.isArray(data.devices)) ? data.devices : [];
+        if (devices.length > 0) {
           setDot(deviceDot, 'is-ok');
-          deviceText.textContent = `${label}${extra}`;
+          const saved = sessionStorage.getItem('selectedDevice') || '';
+          const prevVal = deviceSelect.value || saved;
+          deviceSelect.innerHTML = '';
+          devices.forEach((dev) => {
+            const id = dev.identifier || dev.device_id || dev.udid || '';
+            const opt = document.createElement('option');
+            opt.value = id;
+            opt.textContent = dev.display_name || dev.model || id || 'USB Device';
+            deviceSelect.appendChild(opt);
+          });
+          const hasMatch = Array.from(deviceSelect.options).some((o) => o.value === prevVal);
+          if (hasMatch && prevVal) {
+            deviceSelect.value = prevVal;
+          } else {
+            const firstId = deviceSelect.options[0].value;
+            deviceSelect.value = firstId;
+            sessionStorage.setItem('selectedDevice', firstId);
+            syncActiveDeviceToServer(firstId);
+          }
         } else {
           setDot(deviceDot, 'is-err');
-          deviceText.textContent = 'No USB device';
+          deviceSelect.innerHTML = '<option value="">No USB device</option>';
         }
       })
       .catch(() => {
         setDot(deviceDot, 'is-warn');
-        deviceText.textContent = 'Device check unavailable';
+        deviceSelect.innerHTML = '<option value="">Device check unavailable</option>';
       });
 
     fetch('/frida-server-status')

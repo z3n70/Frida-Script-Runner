@@ -1,0 +1,122 @@
+{% extends "base.html" %}
+
+{% block title %}
+    <title>Frida Script Runner | Logcat &amp; Storage Inspector</title>
+{% endblock %}
+
+{% block body %}
+<div class="container1 obs-ai-page">
+  <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+    <div>
+      <h2 class="h5 fw-semibold mb-0"><i class="bi bi-binoculars text-primary me-2"></i>Logcat &amp; App Storage Inspector</h2>
+      <small class="text-muted">Stream live Android Logcat filtered by app PID and inspect internal <code>shared_prefs</code> &amp; SQLite databases.</small>
+    </div>
+    <div class="d-flex align-items-center gap-2">
+      <div class="input-group input-group-sm" style="width: 280px;">
+        <input type="text" id="inspPackageInput" class="form-control" list="inspPackageList" placeholder="Target package (com.example.app)">
+        <datalist id="inspPackageList"></datalist>
+        <button type="button" class="btn btn-outline-secondary" id="inspRefreshPkgsBtn" title="Refresh packages">
+          <i class="bi bi-arrow-clockwise"></i>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Tab Switcher -->
+  <div class="card">
+    <div class="obs-pane-tabs" role="tablist">
+      <button type="button" class="obs-tab-btn is-active" data-insp-tab="logcat" role="tab" aria-selected="true">
+        <i class="bi bi-terminal"></i> Live Logcat
+      </button>
+      <button type="button" class="obs-tab-btn" data-insp-tab="storage" role="tab" aria-selected="false">
+        <i class="bi bi-database"></i> App Storage (/data/data)
+      </button>
+    </div>
+
+    <!-- Tab 1: Live Logcat -->
+    <div class="obs-tab-panel is-active" data-insp-panel="logcat" role="tabpanel">
+      <div class="obs-console-bar flex-wrap">
+        <select id="logcatLevelSelect" class="form-select form-select-sm" style="width: auto;">
+          <option value="V">Verbose (V)</option>
+          <option value="D" selected>Debug (D)</option>
+          <option value="I">Info (I)</option>
+          <option value="W">Warn (W)</option>
+          <option value="E">Error (E)</option>
+        </select>
+        <input type="text" id="logcatFilterInput" class="obs-console-search" placeholder="Filter logcat lines (keyword, tag, token)...">
+        <button type="button" class="btn btn-sm btn-primary" id="logcatStartBtn">
+          <i class="bi bi-play-fill"></i> Start
+        </button>
+        <button type="button" class="btn btn-sm btn-outline-danger" id="logcatStopBtn" disabled>
+          <i class="bi bi-stop-fill"></i> Stop
+        </button>
+        <button type="button" class="obs-mini-btn is-active" id="logcatFollowBtn" title="Auto-scroll">
+          <i class="bi bi-arrow-down-circle"></i> Follow
+        </button>
+        <button type="button" class="obs-mini-btn" id="logcatCopyBtn" title="Copy visible logs">
+          <i class="bi bi-clipboard"></i>
+        </button>
+        <button type="button" class="obs-mini-btn" id="logcatClearBtn" title="Clear logcat output">
+          <i class="bi bi-trash"></i>
+        </button>
+        <span class="badge bg-secondary" id="logcatStatusBadge">Stopped</span>
+      </div>
+      <div class="obs-console-body" id="logcatOutput" style="height: 62vh; min-height: 360px;">
+        <div class="text-muted small">Select a target package (optional) and click <strong>Start</strong> to stream Android Logcat.</div>
+      </div>
+    </div>
+
+    <!-- Tab 2: App Storage Inspector -->
+    <div class="obs-tab-panel p-3" data-insp-panel="storage" role="tabpanel">
+      <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+        <span class="small text-muted">Requires root (<code>su</code>) or debuggable APK (<code>run-as</code>) on the active Android device.</span>
+        <button type="button" class="btn btn-sm btn-primary" id="storageScanBtn">
+          <i class="bi bi-folder2-open me-1"></i> Inspect App Storage
+        </button>
+      </div>
+
+      <div class="row g-3">
+        <div class="col-lg-4">
+          <div class="card mb-3">
+            <div class="card-header d-flex justify-content-between align-items-center">
+              <h3 class="h6 mb-0"><i class="bi bi-file-earmark-code me-1"></i> SharedPreferences</h3>
+              <span class="badge bg-primary" id="prefsCount">0</span>
+            </div>
+            <div class="list-group list-group-flush" id="prefsList" style="max-height: 240px; overflow-y: auto;">
+              <div class="list-group-item small text-muted">Click "Inspect App Storage" to scan.</div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header d-flex justify-content-between align-items-center">
+              <h3 class="h6 mb-0"><i class="bi bi-database me-1"></i> SQLite Databases</h3>
+              <span class="badge bg-primary" id="dbCount">0</span>
+            </div>
+            <div class="list-group list-group-flush" id="dbList" style="max-height: 240px; overflow-y: auto;">
+              <div class="list-group-item small text-muted">Click "Inspect App Storage" to scan.</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="col-lg-8">
+          <div class="card h-100">
+            <div class="card-header d-flex justify-content-between align-items-center">
+              <h3 class="h6 mb-0" id="storageViewerTitle"><i class="bi bi-eye me-1"></i> File Viewer</h3>
+              <button type="button" class="obs-mini-btn" id="storageCopyBtn" disabled>
+                <i class="bi bi-clipboard"></i> Copy
+              </button>
+            </div>
+            <div class="card-body p-0">
+              <div id="storageViewerBody" class="obs-console-body" style="height: 54vh; min-height: 320px;">
+                <div class="text-muted small">Select a SharedPreferences XML or SQLite database from the left panel to inspect its contents.</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="{{ url_for('static', filename='js/inspector.js', v=css_version) }}"></script>
+{% endblock %}

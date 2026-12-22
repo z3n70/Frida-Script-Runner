@@ -10,6 +10,7 @@ import time
 import requests
 import wget
 
+from fsr import state
 from fsr.state import OsNotSupportedError, SCRIPTS_DIRECTORY, log_to_fsr_logs
 
 
@@ -612,10 +613,12 @@ def there_is_adb_and_devices():
 
     return {"is_true": adb_is_active, "available_devices": available_devices, "message": message}
 
-def get_package_identifiers():
+def get_package_identifiers(device_id=None):
     try:
-        log_to_fsr_logs(f"[DEBUG] Getting package identifiers using frida-ps...")
-        result = subprocess.run(['frida-ps', '-Uai'], capture_output=True, text=True, timeout=10)
+        target_id = device_id or state.selected_device_id
+        cmd = ['frida-ps', '-D', target_id, '-ai'] if target_id else ['frida-ps', '-Uai']
+        log_to_fsr_logs(f"[DEBUG] Getting package identifiers using {' '.join(cmd)}...")
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
         
         if result.stderr:
             log_to_fsr_logs(f"[DEBUG] frida-ps stderr: {result.stderr.strip()}")

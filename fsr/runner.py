@@ -205,7 +205,10 @@ def run_frida():
 def run_frida_with_socketio(script_path, package, frida_extra_args:str = ""):
     try:
         state.frida_output_buffer = []
-        command = ["frida", "-l", script_path, "-U", "-f", package]
+        if state.selected_device_id:
+            command = ["frida", "-D", state.selected_device_id, "-l", script_path, "-f", package]
+        else:
+            command = ["frida", "-l", script_path, "-U", "-f", package]
 
         extra_args_list = []
         if frida_extra_args:

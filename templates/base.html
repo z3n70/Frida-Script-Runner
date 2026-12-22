@@ -80,12 +80,13 @@
 
     <header class="obs-topbar" aria-label="Device and server status">
         <div class="obs-topbar-left">
-            <a href="{{ url_for('frida_server_manager_page') }}" class="obs-status-pill" id="globalDevicePill"
-                title="Connected USB device status">
+            <div class="obs-status-pill obs-device-switcher" id="globalDevicePill" title="Active USB device">
                 <span class="obs-dot" id="globalDeviceDot"></span>
                 <i class="bi bi-usb-symbol" aria-hidden="true"></i>
-                <span id="globalDeviceText">Scanning device...</span>
-            </a>
+                <select id="globalDeviceSelect" class="obs-device-select" aria-label="Select active device">
+                    <option value="">Scanning device...</option>
+                </select>
+            </div>
             <a href="{{ url_for('frida_server_manager_page') }}" class="obs-status-pill" id="globalFridaPill"
                 title="Frida server status">
                 <span class="obs-dot" id="globalFridaDot"></span>

@@ -249,52 +249,108 @@ function clearFSRLogs() {
   outputContainer.innerHTML = "";
 }
 
-function loadPackages() {
+const PKG_CACHE_KEY = 'fsr.cachedPackages';
+const PKG_SELECTED_KEY = 'fsr.selectedPackage';
+const PKG_CACHE_TTL_MS = 120000;
+
+function renderPackageOptions(packages, saveToCache = true) {
+  const packageSelect = document.getElementById("packageSelect");
+  if (!packageSelect) return;
+
+  const previousValue = packageSelect.value || sessionStorage.getItem(PKG_SELECTED_KEY) || '';
+  packageSelect.innerHTML = '';
+
+  packages.forEach(pkg => {
+    const option = document.createElement('option');
+    const packageParts = pkg.split(' - ');
+    option.value = packageParts.length >= 2 ? packageParts[1] : pkg;
+    option.textContent = pkg;
+    packageSelect.appendChild(option);
+  });
+
+  if (previousValue) {
+    const match = Array.from(packageSelect.options).find(opt => opt.value === previousValue);
+    if (match) {
+      packageSelect.value = previousValue;
+    }
+  }
+
+  if (saveToCache && packages.length > 0) {
+    try {
+      sessionStorage.setItem(PKG_CACHE_KEY, JSON.stringify({ ts: Date.now(), packages: packages }));
+    } catch (e) {}
+  }
+}
+
+function loadPackages(silent = false) {
   const packageSelect = document.getElementById("packageSelect");
   const refreshButton = document.querySelector('button[onclick="loadPackages()"]');
-  
-  packageSelect.innerHTML = '<option disabled>Loading packages...</option>';
-  refreshButton.disabled = true;
-  refreshButton.innerHTML = '<i class="bi bi-hourglass-split"></i>';
-  
+  if (!packageSelect) return;
+
+  if (!silent) {
+    packageSelect.innerHTML = '<option disabled>Loading packages...</option>';
+  }
+  if (refreshButton) {
+    refreshButton.disabled = true;
+    refreshButton.innerHTML = '<i class="bi bi-hourglass-split"></i>';
+  }
+
   fetch('/get-packages')
     .then(response => response.json())
     .then(data => {
       if (data.success) {
-        packageSelect.innerHTML = '';
-        
         if (data.packages && data.packages.length > 0) {
-          data.packages.forEach(package => {
-            const option = document.createElement('option');
-            const packageParts = package.split(' - ');
-            if (packageParts.length >= 2) {
-              option.value = packageParts[1];
-            } else {
-              option.value = package;
-            }
-            option.textContent = package;
-            packageSelect.appendChild(option);
-          });
-          
-          appendContent(`Successfully loaded ${data.packages.length} packages`);
-        } else {
+          renderPackageOptions(data.packages, true);
+          if (!silent) {
+            appendContent(`Successfully loaded ${data.packages.length} packages`);
+          }
+        } else if (!silent) {
           packageSelect.innerHTML = '<option disabled>No packages found</option>';
           appendContent('No packages found on device');
         }
-      } else {
+      } else if (!silent) {
         packageSelect.innerHTML = '<option disabled>Error loading packages</option>';
         appendContent(`Error: ${data.error}`);
       }
     })
     .catch(error => {
       console.error('Error:', error);
-      packageSelect.innerHTML = '<option disabled>Error loading packages</option>';
-      appendContent(`Error loading packages: ${error.message}`);
+      if (!silent) {
+        packageSelect.innerHTML = '<option disabled>Error loading packages</option>';
+        appendContent(`Error loading packages: ${error.message}`);
+      }
     })
     .finally(() => {
-      refreshButton.disabled = false;
-      refreshButton.innerHTML = '<i class="bi bi-arrow-clockwise"></i>';
+      if (refreshButton) {
+        refreshButton.disabled = false;
+        refreshButton.innerHTML = '<i class="bi bi-arrow-clockwise"></i>';
+      }
     });
+}
+
+function initPackagesOnLoad() {
+  const packageSelect = document.getElementById("packageSelect");
+  if (!packageSelect) return;
+
+  let restoredFromCache = false;
+  let cacheFresh = false;
+  try {
+    const raw = sessionStorage.getItem(PKG_CACHE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && Array.isArray(parsed.packages) && parsed.packages.length > 0) {
+        renderPackageOptions(parsed.packages, false);
+        restoredFromCache = true;
+        cacheFresh = (Date.now() - (parsed.ts || 0)) < PKG_CACHE_TTL_MS;
+      }
+    }
+  } catch (e) {}
+
+  if (!restoredFromCache) {
+    loadPackages(false);
+  } else if (!cacheFresh) {
+    loadPackages(true);
+  }
 }
 
 function loadPackagesWithRetry(maxRetries = 3, delay = 2000) {
@@ -307,18 +363,7 @@ function loadPackagesWithRetry(maxRetries = 3, delay = 2000) {
       .then(response => response.json())
       .then(data => {
         if (data.success && data.packages && data.packages.length > 0) {
-          packageSelect.innerHTML = '';
-          data.packages.forEach(package => {
-            const option = document.createElement('option');
-            const packageParts = package.split(' - ');
-            if (packageParts.length >= 2) {
-              option.value = packageParts[1];
-            } else {
-              option.value = package;
-            }
-            option.textContent = package;
-            packageSelect.appendChild(option);
-          });
+          renderPackageOptions(data.packages, true);
           appendContent(`Successfully loaded ${data.packages.length} packages`);
         } else if (retryCount < maxRetries) {
           retryCount++;
@@ -1026,7 +1071,16 @@ document.addEventListener('DOMContentLoaded', function() {
 
   const packageSelect = document.getElementById('packageSelect');
   if (packageSelect) {
-    packageSelect.addEventListener('change', triggerMCPAnalysis);
+    packageSelect.addEventListener('change', function () {
+      if (this.value) {
+        try { sessionStorage.setItem(PKG_SELECTED_KEY, this.value); } catch (e) {}
+      }
+      triggerMCPAnalysis();
+    });
+    initPackagesOnLoad();
+    window.addEventListener('fsr:device-change', function () {
+      loadPackages(false);
+    });
   }
 });
 

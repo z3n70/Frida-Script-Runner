@@ -16,6 +16,7 @@ SIDEBAR_GROUPS = (
         ("sslpindetect_page", "shield-lock", "SSL Detector"),
     )),
     ("Device tools", (
+        ("inspector_page", "binoculars", "Logcat & Storage"),
         ("mobile_proxy_page", "globe2", "Mobile Proxy"),
         ("adb_gui_page", "gear-wide-connected", "ADB GUI"),
     )),
