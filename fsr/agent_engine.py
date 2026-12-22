@@ -6,7 +6,7 @@ import time
 import uuid
 
 from fsr import state
-from fsr.ai_generator import write_temp_generated_script
+from fsr.ai_generator import get_ghidra_analysis_context, write_temp_generated_script
 from fsr.devices import (
     frida_server_installed,
     get_package_identifiers,
@@ -17,13 +17,43 @@ from fsr.devices import (
 )
 from fsr.llm_client import llm_chat
 from fsr.runner import run_frida_with_socketio
-from fsr.state import BASE_DIR, SCRIPTS_DIRECTORY, log_to_fsr_logs, socketio
+from fsr.state import BASE_DIR, SCRIPTS_DIRECTORY, UPLOAD_FOLDER, log_to_fsr_logs, socketio
 
 TEMPLATES_DIR = os.path.join(BASE_DIR, "agents", "templates")
+SESSIONS_STORE_PATH = os.path.join(BASE_DIR, "tmp", "agent_sessions.json")
 os.makedirs(TEMPLATES_DIR, exist_ok=True)
 
 # Active & recent agent sessions keyed by session_id
 _SESSIONS = {}
+
+
+def _load_persisted_sessions():
+    if not os.path.exists(SESSIONS_STORE_PATH):
+        return
+    try:
+        with open(SESSIONS_STORE_PATH, "r", encoding="utf-8") as f:
+            items = json.load(f)
+        if isinstance(items, list):
+            for sess in items[-20:]:
+                if isinstance(sess, dict) and sess.get("id"):
+                    if sess.get("status") == "running":
+                        sess["status"] = "interrupted"
+                    _SESSIONS[sess["id"]] = sess
+    except Exception:
+        pass
+
+
+def _persist_sessions():
+    try:
+        os.makedirs(os.path.dirname(SESSIONS_STORE_PATH), exist_ok=True)
+        ordered = sorted(_SESSIONS.values(), key=lambda s: s.get("created_at", 0))[-20:]
+        with open(SESSIONS_STORE_PATH, "w", encoding="utf-8") as f:
+            json.dump(ordered, f, indent=2, default=str)
+    except Exception:
+        pass
+
+
+_load_persisted_sessions()
 
 SAFE_ADB_PREFIXES = (
     "getprop",
@@ -223,6 +253,67 @@ def _tool_run_adb_shell(args):
     return {"command": cmd, "output": (out or "")[:4000]}
 
 
+def _tool_analyze_ssl_pinning(args):
+    """Run static SSL pinning detection on an installed Android package or local APK."""
+    package_name = (args.get("package") or "").strip()
+    apk_path = (args.get("apk_path") or "").strip()
+    if not package_name and not apk_path:
+        return {"error": "Provide either 'package' (installed Android package) or 'apk_path'"}
+
+    try:
+        from sslpindetect import SSLPinDetector
+    except Exception as exc:
+        return {"error": f"SSLPinDetector unavailable: {exc}"}
+
+    detector = SSLPinDetector()
+    downloaded = False
+    target_apk = apk_path
+
+    if package_name:
+        adb_check = there_is_adb_and_devices()
+        android_devices = [d for d in adb_check.get("available_devices", []) if "device_id" in d]
+        if not android_devices:
+            return {"error": "No Android device connected to pull APK"}
+        device_id = android_devices[0]["device_id"]
+        safe_pkg = re.sub(r"[^a-zA-Z0-9_.-]+", "_", package_name)
+        os.makedirs(UPLOAD_FOLDER, exist_ok=True)
+        out_apk = os.path.join(UPLOAD_FOLDER, f"{safe_pkg}_agent_ssl.apk")
+        try:
+            target_apk = detector.download_apk_from_package(package_name, device_id, out_apk)
+            downloaded = True
+        except Exception as exc:
+            return {"error": f"Failed to pull APK for {package_name}: {exc}"}
+
+    if not target_apk or not os.path.exists(target_apk):
+        return {"error": f"APK not found: {target_apk}"}
+
+    try:
+        result = detector.detect_ssl_pinning(target_apk, verbose=False)
+        # Compact output so LLM context stays clean
+        if isinstance(result, dict):
+            return {
+                "success": result.get("success", True),
+                "ssl_pinning_detected": result.get("ssl_pinning_detected", bool(result.get("findings"))),
+                "summary": result.get("summary") or result.get("statistics") or {},
+                "findings": (result.get("findings") or [])[:15],
+            }
+        return {"result": str(result)[:3000]}
+    finally:
+        if downloaded and target_apk and os.path.exists(target_apk):
+            try:
+                os.remove(target_apk)
+            except Exception:
+                pass
+
+
+def _tool_get_ghidra_context(_args):
+    """Fetch binary reverse-engineering context from the local Ghidra MCP server."""
+    ctx = get_ghidra_analysis_context()
+    if not ctx:
+        return {"available": False, "error": "Ghidra MCP server returned no context or is offline."}
+    return {"available": True, "context": ctx[:4500], "truncated": len(ctx) > 4500}
+
+
 TOOL_SPECS = {
     "list_devices": {
         "fn": _tool_list_devices,
@@ -263,6 +354,14 @@ TOOL_SPECS = {
     "run_adb_shell": {
         "fn": _tool_run_adb_shell,
         "desc": 'Run a safe read-only ADB shell diagnostic (getprop, pm list, dumpsys package, ps, etc.). Args: {"command": "getprop ro.product.cpu.abi"}',
+    },
+    "analyze_ssl_pinning": {
+        "fn": _tool_analyze_ssl_pinning,
+        "desc": 'Run static SSL pinning detector on an installed Android package or APK path. Args: {"package": "com.example.app"}',
+    },
+    "get_ghidra_context": {
+        "fn": _tool_get_ghidra_context,
+        "desc": "Fetch binary analysis context (functions, strings, imports) from the local Ghidra MCP server. Args: {}",
     },
 }
 
@@ -312,10 +411,82 @@ def _emit_event(session, event_type, payload):
     event = {"session_id": session["id"], "type": event_type, "ts": time.time(), **payload}
     session["events"].append(event)
     socketio.emit("agent_event", event)
+    if event_type in ("start", "tool_result", "final", "stopped", "error"):
+        _persist_sessions()
 
 
 def get_agent_session(session_id):
     return _SESSIONS.get(session_id)
+
+
+def list_agent_sessions():
+    ordered = sorted(_SESSIONS.values(), key=lambda s: s.get("created_at", 0), reverse=True)
+    return [
+        {
+            "id": s["id"],
+            "preset_id": s.get("preset_id"),
+            "preset_name": s.get("preset_name"),
+            "goal": s.get("goal", ""),
+            "target_package": s.get("target_package", ""),
+            "status": s.get("status", "unknown"),
+            "created_at": s.get("created_at", 0),
+            "event_count": len(s.get("events", [])),
+            "has_script": bool(s.get("final_script")),
+        }
+        for s in ordered
+    ]
+
+
+def export_session_markdown(session_id):
+    sess = _SESSIONS.get(session_id)
+    if not sess:
+        return None
+    lines = [
+        f"# Frida Script Runner — Pentest Agent Report",
+        "",
+        f"- **Session ID:** `{sess['id']}`",
+        f"- **Preset:** {sess.get('preset_name', sess.get('preset_id', 'Custom'))}",
+        f"- **Target Package:** `{sess.get('target_package') or 'N/A'}`",
+        f"- **Status:** {sess.get('status', 'unknown')}",
+        "",
+        "## Objective",
+        "",
+        sess.get("goal", ""),
+        "",
+        "## Execution Trace",
+        "",
+    ]
+    for ev in sess.get("events", []):
+        etype = ev.get("type")
+        step = ev.get("step", "-")
+        if etype == "thought":
+            lines.append(f"### Step {step} — Thought")
+            lines.append(ev.get("thought", ""))
+            lines.append("")
+        elif etype == "tool_call":
+            lines.append(f"### Step {step} — Tool Call: `{ev.get('tool')}`")
+            lines.append("```json")
+            lines.append(json.dumps(ev.get("args", {}), indent=2))
+            lines.append("```")
+            lines.append("")
+        elif etype == "tool_result":
+            lines.append(f"### Step {step} — Tool Result: `{ev.get('tool')}`")
+            lines.append("```json")
+            lines.append(json.dumps(ev.get("result", {}), indent=2, default=str)[:3000])
+            lines.append("```")
+            lines.append("")
+        elif etype == "error":
+            lines.append(f"### Error")
+            lines.append(f"> {ev.get('error', '')}")
+            lines.append("")
+
+    if sess.get("final_answer"):
+        lines.extend(["## Final Summary", "", sess["final_answer"], ""])
+
+    if sess.get("final_script"):
+        lines.extend(["## Generated Frida Script", "", "```javascript", sess["final_script"], "```", ""])
+
+    return "\n".join(lines)
 
 
 def stop_agent_session(session_id):
@@ -340,6 +511,7 @@ def start_agent_run(goal, preset_id="ssl_bypass", target_package="", max_steps=N
     session_id = uuid.uuid4().hex[:12]
     session = {
         "id": session_id,
+        "created_at": time.time(),
         "preset_id": preset["id"],
         "preset_name": preset["name"],
         "goal": goal,
@@ -351,6 +523,7 @@ def start_agent_run(goal, preset_id="ssl_bypass", target_package="", max_steps=N
         "final_script": "",
     }
     _SESSIONS[session_id] = session
+    _persist_sessions()
 
     # Keep only the latest 20 sessions in memory
     if len(_SESSIONS) > 20:

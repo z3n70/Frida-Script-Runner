@@ -2,6 +2,8 @@
 (function () {
   const socket = io.connect(window.location.protocol + '//' + window.location.hostname + ':' + window.location.port);
 
+  const BUILTIN_PRESET_IDS = new Set(['ssl_bypass', 'root_jailbreak', 'crypto_tracer', 'app_recon']);
+
   let presets = [];
   let selectedPresetId = null;
   let activeSessionId = null;
@@ -16,30 +18,113 @@
   const runBtn = document.getElementById('agentRunBtn');
   const stopBtn = document.getElementById('agentStopBtn');
   const clearBtn = document.getElementById('agentClearBtn');
+  const exportBtn = document.getElementById('agentExportBtn');
+  const historySelect = document.getElementById('agentHistorySelect');
   const statusBadge = document.getElementById('agentStatusBadge');
   const timeline = document.getElementById('agentTimeline');
   const toolsChecklist = document.getElementById('presetToolsChecklist');
+  const newPresetBtn = document.getElementById('newPresetBtn');
   const savePresetBtn = document.getElementById('savePresetBtn');
+  const presetModalEl = document.getElementById('newPresetModal');
+  const presetModalLabel = document.getElementById('newPresetLabel');
+  const presetEditId = document.getElementById('presetEditId');
 
   function setStatus(label, cls) {
     statusBadge.textContent = label;
     statusBadge.className = `badge ${cls}`;
   }
 
+  function openPresetModal(preset) {
+    if (preset) {
+      presetModalLabel.innerHTML = `<i class="bi bi-pencil-square me-2"></i>Edit Preset: ${preset.name}`;
+      presetEditId.value = preset.id;
+      document.getElementById('presetNameInput').value = preset.name || '';
+      document.getElementById('presetBadgeInput').value = preset.badge || 'Custom';
+      document.getElementById('presetStepsInput').value = preset.max_steps || 6;
+      document.getElementById('presetDescInput').value = preset.description || '';
+      document.getElementById('presetPromptInput').value = preset.system_prompt || '';
+      const allowed = new Set(preset.tools || []);
+      toolsChecklist.querySelectorAll('input[type="checkbox"]').forEach((cb) => {
+        cb.checked = allowed.has(cb.value);
+      });
+    } else {
+      presetModalLabel.innerHTML = '<i class="bi bi-plus-circle me-2"></i>Create Custom Agent Preset';
+      presetEditId.value = '';
+      document.getElementById('presetNameInput').value = '';
+      document.getElementById('presetBadgeInput').value = 'Custom';
+      document.getElementById('presetStepsInput').value = 6;
+      document.getElementById('presetDescInput').value = '';
+      document.getElementById('presetPromptInput').value = '';
+      toolsChecklist.querySelectorAll('input[type="checkbox"]').forEach((cb) => {
+        cb.checked = true;
+      });
+    }
+    bootstrap.Modal.getOrCreateInstance(presetModalEl).show();
+  }
+
+  function deletePreset(presetId, presetName) {
+    if (!confirm(`Delete agent preset "${presetName}"?`)) return;
+    fetch(`/api/agent/presets/${encodeURIComponent(presetId)}`, { method: 'DELETE' })
+      .then((r) => r.json())
+      .then((data) => {
+        if (data.success) {
+          if (selectedPresetId === presetId) selectedPresetId = null;
+          loadPresets();
+        }
+      });
+  }
+
   function renderPresets() {
     presetGrid.innerHTML = '';
     presetCount.textContent = `${presets.length} presets`;
     presets.forEach((p) => {
-      const card = document.createElement('button');
-      card.type = 'button';
+      const card = document.createElement('div');
       card.className = 'obs-preset-card' + (p.id === selectedPresetId ? ' is-selected' : '');
-      card.innerHTML = `
-        <div class="d-flex align-items-center justify-content-between gap-2 w-100">
-          <span class="fw-semibold"><i class="bi bi-${p.icon || 'robot'} text-primary me-1"></i> ${p.name}</span>
-          <span class="badge bg-primary">${p.badge || 'Agent'}</span>
-        </div>
-        <small class="text-muted text-start mt-1">${p.description || ''}</small>
+      card.setAttribute('role', 'button');
+      card.tabIndex = 0;
+
+      const topRow = document.createElement('div');
+      topRow.className = 'd-flex align-items-center justify-content-between gap-2 w-100';
+      topRow.innerHTML = `
+        <span class="fw-semibold"><i class="bi bi-${p.icon || 'robot'} text-primary me-1"></i> ${p.name}</span>
+        <span class="badge bg-primary">${p.badge || 'Agent'}</span>
       `;
+      card.appendChild(topRow);
+
+      const desc = document.createElement('small');
+      desc.className = 'text-muted text-start mt-1';
+      desc.textContent = p.description || '';
+      card.appendChild(desc);
+
+      const actions = document.createElement('div');
+      actions.className = 'd-flex gap-1 mt-2 w-100 justify-content-end';
+
+      const editBtn = document.createElement('button');
+      editBtn.type = 'button';
+      editBtn.className = 'obs-mini-btn';
+      editBtn.title = 'Edit preset';
+      editBtn.innerHTML = '<i class="bi bi-pencil"></i>';
+      editBtn.onclick = (e) => {
+        e.stopPropagation();
+        openPresetModal(p);
+      };
+      actions.appendChild(editBtn);
+
+      if (!BUILTIN_PRESET_IDS.has(p.id)) {
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'obs-mini-btn';
+        delBtn.title = 'Delete custom preset';
+        delBtn.innerHTML = '<i class="bi bi-trash"></i>';
+        delBtn.onclick = (e) => {
+          e.stopPropagation();
+          deletePreset(p.id, p.name);
+        };
+        actions.appendChild(delBtn);
+      }
+
+      card.appendChild(actions);
+
       card.onclick = () => {
         selectedPresetId = p.id;
         maxStepsInput.value = p.max_steps || 6;
@@ -73,6 +158,24 @@
       });
   }
 
+  function loadSessions() {
+    fetch('/api/agent/sessions')
+      .then((r) => r.json())
+      .then((data) => {
+        if (!data.success) return;
+        const list = data.sessions || [];
+        historySelect.innerHTML = `<option value="">History (${list.length})</option>`;
+        list.forEach((s) => {
+          const opt = document.createElement('option');
+          opt.value = s.id;
+          const shortGoal = (s.goal || '').slice(0, 34) + ((s.goal || '').length > 34 ? '…' : '');
+          opt.textContent = `[${s.status}] ${s.preset_name || s.preset_id}: ${shortGoal}`;
+          if (s.id === activeSessionId) opt.selected = true;
+          historySelect.appendChild(opt);
+        });
+      });
+  }
+
   function clearEmptyState() {
     const empty = timeline.querySelector('.obs-chat-empty');
     if (empty) empty.remove();
@@ -100,9 +203,7 @@
     timeline.scrollTop = timeline.scrollHeight;
   }
 
-  socket.on('agent_event', (ev) => {
-    if (!activeSessionId || ev.session_id !== activeSessionId) return;
-
+  function renderEvent(ev) {
     if (ev.type === 'start') {
       setStatus('Running', 'bg-success');
       appendStepCard(`Started · ${ev.preset} (max ${ev.max_steps} steps)`, ev.goal, 'start');
@@ -142,17 +243,49 @@
         extra.appendChild(copyBtn);
       }
       appendStepCard(`Final Summary (Step ${ev.step || '-'})`, ev.answer || 'Done.', 'final', extra);
+      loadSessions();
     } else if (ev.type === 'stopped') {
       setStatus('Stopped', 'bg-warning');
       runBtn.disabled = false;
       stopBtn.disabled = true;
       appendStepCard('Stopped', ev.message || 'Agent stopped.', 'error');
+      loadSessions();
     } else if (ev.type === 'error') {
       setStatus('Error', 'bg-danger');
       runBtn.disabled = false;
       stopBtn.disabled = true;
       appendStepCard('Error', ev.error || 'Unknown error', 'error');
+      loadSessions();
     }
+  }
+
+  socket.on('agent_event', (ev) => {
+    if (!activeSessionId || ev.session_id !== activeSessionId) return;
+    renderEvent(ev);
+  });
+
+  historySelect.addEventListener('change', () => {
+    const sid = historySelect.value;
+    if (!sid) return;
+    fetch(`/api/agent/session/${encodeURIComponent(sid)}`)
+      .then((r) => r.json())
+      .then((data) => {
+        if (!data.success || !data.session) return;
+        const sess = data.session;
+        activeSessionId = sess.id;
+        exportBtn.disabled = false;
+        timeline.innerHTML = '';
+        (sess.events || []).forEach(renderEvent);
+        if (sess.status === 'completed') setStatus('Completed', 'bg-success');
+        else if (sess.status === 'error') setStatus('Error', 'bg-danger');
+        else if (sess.status === 'stopped') setStatus('Stopped', 'bg-warning');
+        else setStatus(sess.status || 'Loaded', 'bg-secondary');
+      });
+  });
+
+  exportBtn.addEventListener('click', () => {
+    if (!activeSessionId) return;
+    window.location.href = `/api/agent/session/${encodeURIComponent(activeSessionId)}/export`;
   });
 
   runBtn.addEventListener('click', () => {
@@ -179,6 +312,8 @@
       .then((data) => {
         if (data.success) {
           activeSessionId = data.session_id;
+          exportBtn.disabled = false;
+          loadSessions();
         } else {
           setStatus('Error', 'bg-danger');
           runBtn.disabled = false;
@@ -226,9 +361,12 @@
       .finally(() => { loadPkgsBtn.disabled = false; });
   });
 
+  newPresetBtn.addEventListener('click', () => openPresetModal(null));
+
   savePresetBtn.addEventListener('click', () => {
     const tools = Array.from(toolsChecklist.querySelectorAll('input:checked')).map((i) => i.value);
     const payload = {
+      id: presetEditId.value || undefined,
       name: document.getElementById('presetNameInput').value.trim(),
       badge: document.getElementById('presetBadgeInput').value.trim() || 'Custom',
       max_steps: parseInt(document.getElementById('presetStepsInput').value, 10) || 6,
@@ -246,8 +384,7 @@
         if (data.success) {
           selectedPresetId = data.preset.id;
           loadPresets();
-          const modalEl = document.getElementById('newPresetModal');
-          bootstrap.Modal.getInstance(modalEl)?.hide();
+          bootstrap.Modal.getInstance(presetModalEl)?.hide();
         } else {
           alert(data.error || 'Failed to save preset');
         }
@@ -255,4 +392,5 @@
   });
 
   loadPresets();
+  loadSessions();
 })();

@@ -9,6 +9,7 @@
     "list_devices",
     "check_frida_server",
     "list_packages",
+    "analyze_ssl_pinning",
     "list_scripts",
     "read_script",
     "save_frida_script",

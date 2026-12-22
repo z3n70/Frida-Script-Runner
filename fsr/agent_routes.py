@@ -1,12 +1,14 @@
 """Pentest Agent page and REST API routes."""
-from flask import jsonify, render_template, request
+from flask import Response, jsonify, render_template, request
 
 from fsr.state import app
 from fsr.agent_engine import (
     TOOL_SPECS,
     delete_agent_preset,
+    export_session_markdown,
     get_agent_session,
     list_agent_presets,
+    list_agent_sessions,
     save_agent_preset,
     start_agent_run,
     stop_agent_session,
@@ -69,9 +71,26 @@ def api_agent_stop():
     return jsonify({"success": ok})
 
 
+@app.route("/api/agent/sessions", methods=["GET"])
+def api_agent_sessions():
+    return jsonify({"success": True, "sessions": list_agent_sessions()})
+
+
 @app.route("/api/agent/session/<session_id>", methods=["GET"])
 def api_agent_session(session_id):
     sess = get_agent_session(session_id)
     if not sess:
         return jsonify({"success": False, "error": "Session not found"}), 404
     return jsonify({"success": True, "session": sess})
+
+
+@app.route("/api/agent/session/<session_id>/export", methods=["GET"])
+def api_agent_session_export(session_id):
+    md = export_session_markdown(session_id)
+    if md is None:
+        return jsonify({"success": False, "error": "Session not found"}), 404
+    return Response(
+        md,
+        mimetype="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="fsr-agent-{session_id}.md"'},
+    )

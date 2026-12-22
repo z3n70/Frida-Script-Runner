@@ -254,26 +254,51 @@ def call_codex_via_bridge(prompt):
         }
 
 def attempt_script_autofix(script_path, error_messages, output_log):
-    """Attempt to fix Frida script errors using Codex Bridge and temp_generated.js"""
+    """Attempt to fix Frida script errors using the active LLM Studio provider or Codex Bridge."""
 
     try:
-        log_to_fsr_logs("[AUTO-FIX] Attempting to fix script using AI via Codex bridge...")
-
-        temp_script_path = "temp_generated.js"
+        temp_script_path = TEMP_SCRIPT_PATH
         original_script = ""
 
-        if os.path.exists(temp_script_path):
-            with open(temp_script_path, 'r') as f:
+        if script_path and os.path.exists(script_path):
+            with open(script_path, 'r', encoding='utf-8') as f:
                 original_script = f.read()
-            log_to_fsr_logs(f"[AUTO-FIX] Reading from temp_generated.js ({len(original_script)} chars)")
-        else:
-            with open(script_path, 'r') as f:
+            log_to_fsr_logs(f"[AUTO-FIX] Reading active script from {script_path} ({len(original_script)} chars)")
+        elif os.path.exists(temp_script_path):
+            with open(temp_script_path, 'r', encoding='utf-8') as f:
                 original_script = f.read()
-            log_to_fsr_logs(f"[AUTO-FIX] Fallback reading from {script_path}")
+            log_to_fsr_logs(f"[AUTO-FIX] Reading from {temp_script_path} ({len(original_script)} chars)")
 
         error_summary = "\n".join(error_messages) if error_messages else "No specific errors detected"
         output_summary = "\n".join(output_log) if output_log else "No additional output"
 
+        # 1. Try configured LLM Studio provider directly when active
+        llm_cfg = load_llm_config()
+        active_provider = llm_cfg.get("active_provider", "codex_bridge")
+        if active_provider != "codex_bridge" and is_llm_configured():
+            log_to_fsr_logs(f"[AUTO-FIX] Fixing script via LLM Studio ({active_provider})...")
+            direct_prompt = (
+                "Fix the following Frida JavaScript script based on the runtime errors below.\n"
+                "Ensure compatibility with modern Frida 16+ APIs and include defensive null/try-catch checks.\n"
+                "Return ONLY the complete corrected script inside a fenced ```javascript code block.\n\n"
+                f"=== ERROR MESSAGES ===\n{error_summary}\n\n"
+                f"=== RECENT OUTPUT ===\n{output_summary}\n\n"
+                f"=== CURRENT SCRIPT ===\n```javascript\n{original_script}\n```"
+            )
+            llm_resp = llm_chat(
+                messages=[{"role": "user", "content": direct_prompt}],
+                system_prompt="You are an expert Frida JavaScript debugger. Return only the fixed script inside a fenced ```javascript code block.",
+            )
+            if llm_resp.get("success"):
+                fixed = clean_codex_output(llm_resp.get("content", ""))
+                if fixed:
+                    write_temp_generated_script(fixed)
+                    log_to_fsr_logs(f"[AUTO-FIX] Fixed script via {active_provider} ({len(fixed)} chars)")
+                    return fixed
+            log_to_fsr_logs(f"[AUTO-FIX] Direct LLM autofix failed ({llm_resp.get('error', 'unknown')}), falling back to Codex bridge...")
+
+        # 2. Fallback to Codex Bridge
+        log_to_fsr_logs("[AUTO-FIX] Attempting to fix script using AI via Codex bridge...")
         fix_prompt = f"""Fix the Frida script errors in temp_generated.js based on these error logs:
 
 Error Messages: {error_summary}

@@ -10,6 +10,8 @@
     "check_frida_server",
     "list_packages",
     "list_scripts",
+    "analyze_ssl_pinning",
+    "get_ghidra_context",
     "run_adb_shell"
   ],
   "system_prompt": "You are an autonomous Mobile App Reconnaissance Agent inside Frida Script Runner. Gather live device info, Frida server status, target package details, and safe read-only ADB diagnostics (getprop, dumpsys package, pm list) to produce a crisp, actionable pentest triage summary and recommended next hooks."

@@ -12,7 +12,7 @@
       <small class="text-muted">Autonomous multi-step Frida &amp; ADB agent with built-in pentest presets and real tool-calling.</small>
     </div>
     <div class="d-flex gap-2">
-      <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-toggle="modal" data-bs-target="#newPresetModal">
+      <button type="button" class="btn btn-sm btn-outline-secondary" id="newPresetBtn">
         <i class="bi bi-plus-lg me-1"></i> New Preset
       </button>
       <a href="{{ url_for('llm_page') }}" class="btn btn-sm btn-outline-primary">
@@ -79,11 +79,17 @@
     <!-- Right: Live Agent Timeline -->
     <div class="col-lg-7">
       <div class="card obs-chat-card h-100">
-        <div class="card-header d-flex justify-content-between align-items-center">
+        <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
           <h3 class="h6 mb-0"><i class="bi bi-activity me-1"></i> Execution Timeline</h3>
           <div class="d-flex align-items-center gap-2">
+            <select id="agentHistorySelect" class="form-select form-select-sm" style="width:auto;max-width:210px;" aria-label="Session history">
+              <option value="">History (0)</option>
+            </select>
+            <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2" id="agentExportBtn" disabled title="Export session report as Markdown">
+              <i class="bi bi-download"></i> .md
+            </button>
             <span class="badge bg-secondary" id="agentStatusBadge">Idle</span>
-            <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2" id="agentClearBtn">
+            <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2" id="agentClearBtn" title="Clear timeline">
               <i class="bi bi-trash"></i>
             </button>
           </div>
@@ -109,6 +115,7 @@
         <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
       </div>
       <div class="modal-body d-flex flex-column gap-3">
+        <input type="hidden" id="presetEditId" value="">
         <div class="row g-2">
           <div class="col-md-6">
             <label for="presetNameInput" class="form-label">Preset Name</label>
