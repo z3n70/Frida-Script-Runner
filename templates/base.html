@@ -23,12 +23,12 @@
         
         <!-- Monaco Editor Loader -->
         <script src="https://cdnjs.cloudflare.com/ajax/libs/require.js/2.3.6/require.min.js"></script>
+        <link rel="stylesheet" href="{{ url_for('static', filename='css/obsidian.css') }}">
     </head>
     <body>
 
-    <!-- nav fucking bar-->
-    <nav class="navbar navbar-expand-lg navbar-dark bg-dark shadow-sm">
-        <div class="container-fluid px-4">
+    <nav class="navbar navbar-expand-lg navbar-dark obs-nav">
+        <div class="container-fluid px-3">
             <a class="navbar-brand d-flex align-items-center" href="{{ url_for('index') }}">
                 <img src="{{ url_for('static', filename='img/fsr_logo.png') }}" alt="FSR" width="28" height="28" class="me-2">
                 <span>Frida Script Runner</span>
@@ -37,10 +37,11 @@
                 <span class="navbar-toggler-icon"></span>
             </button>
             <div class="collapse navbar-collapse" id="fsrNavbar">
-                <ul class="navbar-nav ms-auto mb-2 mb-lg-0">
+                <ul class="navbar-nav w-100 mb-2 mb-lg-0">
+                    <li class="obs-section">Workspace</li>
                     <li class="nav-item">
                         <a class="nav-link {% if request.path == '/' %}active{% endif %}" href="{{ url_for('index') }}">
-                            <i class="bi bi-house-door"></i> Home
+                            <i class="bi bi-code-square"></i> Script Runner
                         </a>
                     </li>
                     <li class="nav-item">
@@ -48,6 +49,7 @@
                             <i class="bi bi-hdd-network"></i> Frida Server
                         </a>
                     </li>
+                    <li class="obs-section">Applications</li>
                     <li class="nav-item">
                         <a class="nav-link {% if request.path.startswith('/features') %}active{% endif %}" href="{{ url_for('features') }}">
                             <i class="bi bi-layer-forward"></i> APK/IPA Dump
@@ -63,6 +65,7 @@
                             <i class="bi bi-shield-lock"></i> SSL Detector
                         </a>
                     </li>
+                    <li class="obs-section">Device tools</li>
                     <li class="nav-item">
                         <a class="nav-link {% if request.path.startswith('/mobile-proxy') %}active{% endif %}" href="{{ url_for('mobile_proxy_page') }}">
                             <i class="bi bi-globe2"></i> Mobile Proxy
@@ -106,13 +109,10 @@
         </div>
     </nav>
 
-    <div class="mt-4">
+    <div class="obs-page">
         {% block body %}
         {% endblock %}
     </div>
 
-        <div class="wave"></div>
-        <div class="wave"></div>
-        <div class="wave"></div>
     </body>
 </html>
