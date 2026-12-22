@@ -2,7 +2,7 @@
     max-width: 1400px;
     margin: 20px auto;
     padding: 30px;
-    background: #ffffff;
+    background: var(--obs-panel);
     border-radius: 12px;
     box-shadow: 0 4px 20px rgba(0, 0, 0, 0.1);
     min-height: calc(100vh - 40px);
@@ -10,12 +10,12 @@
 
 /* Header */
 .adb-header {
-    background: #f8f9fa;
+    background: var(--obs-bg);
     border-radius: 10px;
     padding: 20px 25px;
     margin-bottom: 20px;
     box-shadow: 0 2px 8px rgba(0,0,0,0.08);
-    border: 1px solid #e9ecef;
+    border: 1px solid var(--obs-edge);
 }
 
 .adb-header-content {
@@ -32,7 +32,7 @@
 .adb-title {
     font-size: 24px;
     font-weight: 600;
-    color: #333;
+    color: var(--obs-text);
     margin: 0;
     flex: 1;
 }
@@ -45,23 +45,23 @@
 
 .adb-input {
     padding: 8px 12px;
-    border: 1px solid #ced4da;
+    border: 1px solid var(--obs-edge);
     border-radius: 6px;
     font-size: 14px;
     width: 120px;
-    background: #ffffff;
+    background: var(--obs-panel);
     transition: border-color 0.2s;
 }
 
 .adb-input:focus {
     outline: none;
-    border-color: #4285f4;
-    box-shadow: 0 0 0 3px rgba(66, 133, 244, 0.1);
+    border-color: #7041b4;
+    box-shadow: 0 0 0 3px rgba(178, 124, 255, 0.1);
 }
 
 .adb-btn-connect {
     padding: 8px 20px;
-    background: #4285f4;
+    background: #7041b4;
     color: white;
     border: none;
     border-radius: 6px;
@@ -69,12 +69,12 @@
     font-size: 14px;
     font-weight: 500;
     transition: all 0.2s;
-    box-shadow: 0 2px 4px rgba(66, 133, 244, 0.3);
+    box-shadow: 0 2px 4px rgba(178, 124, 255, 0.3);
 }
 
 .adb-btn-connect:hover {
-    background: #357ae8;
-    box-shadow: 0 4px 8px rgba(66, 133, 244, 0.4);
+    background: #593291;
+    box-shadow: 0 4px 8px rgba(178, 124, 255, 0.4);
     transform: translateY(-1px);
 }
 
@@ -82,11 +82,11 @@
 .adb-tabs {
     display: flex;
     gap: 5px;
-    background: #f8f9fa;
+    background: var(--obs-bg);
     padding: 5px;
     border-radius: 10px 10px 0 0;
     box-shadow: 0 2px 8px rgba(0,0,0,0.08);
-    border: 1px solid #e9ecef;
+    border: 1px solid var(--obs-edge);
     border-bottom: none;
     overflow-x: auto;
 }
@@ -97,7 +97,7 @@
     border: none;
     cursor: pointer;
     font-size: 14px;
-    color: #495057;
+    color: #d2cbe4;
     transition: all 0.2s;
     white-space: nowrap;
     border-radius: 8px;
@@ -105,14 +105,14 @@
 }
 
 .adb-tab:hover {
-    background: #e9ecef;
-    color: #212529;
+    background: var(--obs-edge);
+    color: var(--obs-text);
 }
 
 .adb-tab.active {
-    background: #4285f4;
+    background: #7041b4;
     color: white;
-    box-shadow: 0 2px 4px rgba(66, 133, 244, 0.3);
+    box-shadow: 0 2px 4px rgba(178, 124, 255, 0.3);
 }
 
 /* Main Content */
@@ -131,17 +131,17 @@
 }
 
 .adb-section {
-    background: #ffffff;
+    background: var(--obs-panel);
     border-radius: 10px;
     padding: 18px;
     box-shadow: 0 2px 8px rgba(0,0,0,0.08);
-    border: 1px solid #e9ecef;
+    border: 1px solid var(--obs-edge);
 }
 
 .adb-section-header {
     font-size: 16px;
     font-weight: 600;
-    color: #495057;
+    color: #d2cbe4;
     margin-bottom: 12px;
     display: flex;
     justify-content: space-between;
@@ -169,7 +169,7 @@
 
 .adb-device-btn {
     padding: 10px 15px;
-    background: #4285f4;
+    background: #7041b4;
     color: white;
     border: none;
     border-radius: 4px;
@@ -180,7 +180,7 @@
 }
 
 .adb-device-btn:hover {
-    background: #357ae8;
+    background: #593291;
 }
 
 .adb-device-info {
@@ -193,23 +193,23 @@
     display: flex;
     justify-content: space-between;
     padding: 6px 0;
-    border-bottom: 1px solid #eee;
+    border-bottom: 1px solid var(--obs-edge);
 }
 
 .adb-info-label {
     font-weight: 600;
-    color: #666;
+    color: #bdb5ce;
 }
 
 .adb-info-value {
-    color: #333;
+    color: var(--obs-text);
 }
 
 .adb-log-message {
     max-height: 150px;
     overflow-y: auto;
     font-size: 13px;
-    color: #666;
+    color: #bdb5ce;
     line-height: 1.6;
 }
 
@@ -220,11 +220,11 @@
 /* Right Panel */
 .adb-right-panel {
     flex: 1;
-    background: #ffffff;
+    background: var(--obs-panel);
     border-radius: 0 0 10px 10px;
     padding: 25px;
     box-shadow: 0 2px 8px rgba(0,0,0,0.08);
-    border: 1px solid #e9ecef;
+    border: 1px solid var(--obs-edge);
     border-top: none;
     min-height: 600px;
 }
@@ -258,7 +258,7 @@
 .adb-processes-header h3 {
     margin: 0;
     font-size: 18px;
-    color: #333;
+    color: var(--obs-text);
 }
 
 .adb-processes-table-container {
@@ -272,13 +272,13 @@
     align-items: center;
     margin-bottom: 20px;
     padding-bottom: 15px;
-    border-bottom: 1px solid #e9ecef;
+    border-bottom: 1px solid var(--obs-edge);
 }
 
 .adb-memory-header h3 {
     margin: 0;
     font-size: 18px;
-    color: #495057;
+    color: #d2cbe4;
 }
 
 .adb-memory-content {
@@ -296,17 +296,17 @@
 .adb-memory-chart-wrapper {
     flex: 1;
     min-width: 400px;
-    background: #ffffff;
+    background: var(--obs-panel);
     padding: 20px;
     border-radius: 10px;
-    border: 1px solid #e9ecef;
+    border: 1px solid var(--obs-edge);
     box-shadow: 0 2px 8px rgba(0,0,0,0.08);
 }
 
 .adb-memory-chart-wrapper h4 {
     margin: 0 0 15px 0;
     font-size: 16px;
-    color: #495057;
+    color: #d2cbe4;
     font-weight: 600;
 }
 
@@ -317,9 +317,9 @@
 
 .adb-memory-table-container {
     overflow-x: auto;
-    background: #ffffff;
+    background: var(--obs-panel);
     border-radius: 8px;
-    border: 1px solid #e9ecef;
+    border: 1px solid var(--obs-edge);
     box-shadow: 0 2px 8px rgba(0,0,0,0.08);
 }
 
@@ -330,18 +330,18 @@
     align-items: center;
     margin-bottom: 20px;
     padding-bottom: 15px;
-    border-bottom: 1px solid #e9ecef;
+    border-bottom: 1px solid var(--obs-edge);
 }
 
 .adb-disk-header h3 {
     margin: 0;
     font-size: 18px;
-    color: #495057;
+    color: #d2cbe4;
 }
 
 .adb-btn-refresh {
     padding: 8px 16px;
-    background: #4285f4;
+    background: #7041b4;
     color: white;
     border: none;
     border-radius: 6px;
@@ -351,13 +351,13 @@
     display: flex;
     align-items: center;
     gap: 5px;
-    box-shadow: 0 2px 4px rgba(66, 133, 244, 0.3);
+    box-shadow: 0 2px 4px rgba(178, 124, 255, 0.3);
 }
 
 .adb-btn-refresh:hover {
-    background: #357ae8;
+    background: #593291;
     transform: translateY(-1px);
-    box-shadow: 0 4px 8px rgba(66, 133, 244, 0.4);
+    box-shadow: 0 4px 8px rgba(178, 124, 255, 0.4);
 }
 
 .adb-disk-content {
@@ -370,10 +370,10 @@
     flex: 1;
     min-width: 400px;
     max-width: 500px;
-    background: #ffffff;
+    background: var(--obs-panel);
     padding: 20px;
     border-radius: 10px;
-    border: 1px solid #e9ecef;
+    border: 1px solid var(--obs-edge);
     box-shadow: 0 2px 8px rgba(0,0,0,0.08);
 }
 
@@ -384,7 +384,7 @@
 }
 
 .adb-disk-table-container table {
-    background: #ffffff;
+    background: var(--obs-panel);
     border-radius: 8px;
     overflow: hidden;
 }
@@ -408,18 +408,18 @@
     align-items: center;
     margin-bottom: 20px;
     padding-bottom: 15px;
-    border-bottom: 1px solid #e9ecef;
+    border-bottom: 1px solid var(--obs-edge);
 }
 
 .adb-controller-header h3 {
     margin: 0;
     font-size: 18px;
-    color: #495057;
+    color: #d2cbe4;
 }
 
 .adb-screen-info {
     font-size: 14px;
-    color: #6c757d;
+    color: #a8a1b9;
 }
 
 .adb-controller-content {
@@ -435,23 +435,23 @@
 .adb-controller-section {
     margin-bottom: 25px;
     padding: 20px;
-    background: #f8f9fa;
+    background: var(--obs-bg);
     border-radius: 10px;
-    border: 1px solid #e9ecef;
+    border: 1px solid var(--obs-edge);
 }
 
 .adb-controller-section h4 {
     margin: 0 0 15px 0;
     font-size: 16px;
-    color: #495057;
+    color: #d2cbe4;
     font-weight: 600;
 }
 
 .adb-touch-pad {
     width: 100%;
     height: 400px;
-    background: #ffffff;
-    border: 2px solid #dee2e6;
+    background: var(--obs-panel);
+    border: 2px solid var(--obs-edge);
     border-radius: 8px;
     position: relative;
     cursor: crosshair;
@@ -463,20 +463,20 @@
     position: absolute;
     width: 20px;
     height: 20px;
-    background: #4285f4;
-    border: 2px solid #ffffff;
+    background: #7041b4;
+    border: 2px solid var(--obs-panel);
     border-radius: 50%;
     transform: translate(-50%, -50%);
     display: none;
     pointer-events: none;
-    box-shadow: 0 2px 8px rgba(66, 133, 244, 0.4);
+    box-shadow: 0 2px 8px rgba(178, 124, 255, 0.4);
 }
 
 .adb-coords-display {
     display: flex;
     gap: 15px;
     font-size: 14px;
-    color: #6c757d;
+    color: #a8a1b9;
     font-family: monospace;
 }
 
@@ -488,12 +488,12 @@
 
 .adb-quick-btn {
     padding: 12px;
-    background: #ffffff;
-    border: 1px solid #ced4da;
+    background: var(--obs-panel);
+    border: 1px solid var(--obs-edge);
     border-radius: 6px;
     cursor: pointer;
     font-size: 13px;
-    color: #495057;
+    color: #d2cbe4;
     transition: all 0.2s;
     display: flex;
     align-items: center;
@@ -502,11 +502,11 @@
 }
 
 .adb-quick-btn:hover {
-    background: #4285f4;
+    background: #7041b4;
     color: white;
-    border-color: #4285f4;
+    border-color: #7041b4;
     transform: translateY(-2px);
-    box-shadow: 0 4px 8px rgba(66, 133, 244, 0.3);
+    box-shadow: 0 4px 8px rgba(178, 124, 255, 0.3);
 }
 
 .adb-text-input-group {
@@ -527,12 +527,12 @@
 
 .adb-swipe-btn {
     padding: 12px;
-    background: #ffffff;
-    border: 1px solid #ced4da;
+    background: var(--obs-panel);
+    border: 1px solid var(--obs-edge);
     border-radius: 6px;
     cursor: pointer;
     font-size: 14px;
-    color: #495057;
+    color: #d2cbe4;
     transition: all 0.2s;
     display: flex;
     align-items: center;
@@ -541,11 +541,11 @@
 }
 
 .adb-swipe-btn:hover {
-    background: #4285f4;
+    background: #7041b4;
     color: white;
-    border-color: #4285f4;
+    border-color: #7041b4;
     transform: translateY(-2px);
-    box-shadow: 0 4px 8px rgba(66, 133, 244, 0.3);
+    box-shadow: 0 4px 8px rgba(178, 124, 255, 0.3);
 }
 
 .adb-custom-swipe {
@@ -568,13 +568,13 @@
 
 .adb-swipe-coords label {
     font-size: 13px;
-    color: #6c757d;
+    color: #a8a1b9;
     min-width: 50px;
 }
 
 .adb-coord-input {
     padding: 6px 10px;
-    border: 1px solid #ced4da;
+    border: 1px solid var(--obs-edge);
     border-radius: 4px;
     font-size: 13px;
     width: 80px;
@@ -582,8 +582,8 @@
 
 .adb-coord-input:focus {
     outline: none;
-    border-color: #4285f4;
-    box-shadow: 0 0 0 3px rgba(66, 133, 244, 0.1);
+    border-color: #7041b4;
+    box-shadow: 0 0 0 3px rgba(178, 124, 255, 0.1);
 }
 
 .adb-btn-launch {
@@ -610,7 +610,7 @@
 
 .adb-btn-install {
     padding: 10px 20px;
-    background: #4285f4;
+    background: #7041b4;
     color: white;
     border: none;
     border-radius: 6px;
@@ -618,30 +618,30 @@
     font-size: 14px;
     font-weight: 500;
     transition: all 0.2s;
-    box-shadow: 0 2px 4px rgba(66, 133, 244, 0.3);
+    box-shadow: 0 2px 4px rgba(178, 124, 255, 0.3);
 }
 
 .adb-btn-install:hover {
-    background: #357ae8;
-    box-shadow: 0 4px 8px rgba(66, 133, 244, 0.4);
+    background: #593291;
+    box-shadow: 0 4px 8px rgba(178, 124, 255, 0.4);
     transform: translateY(-1px);
 }
 
 .adb-search-input {
     flex: 1;
     padding: 10px 15px;
-    border: 1px solid #ced4da;
+    border: 1px solid var(--obs-edge);
     border-radius: 6px;
     font-size: 14px;
     max-width: 300px;
-    background: #ffffff;
+    background: var(--obs-panel);
     transition: border-color 0.2s;
 }
 
 .adb-search-input:focus {
     outline: none;
-    border-color: #4285f4;
-    box-shadow: 0 0 0 3px rgba(66, 133, 244, 0.1);
+    border-color: #7041b4;
+    box-shadow: 0 0 0 3px rgba(178, 124, 255, 0.1);
 }
 
 .adb-packages-table-container {
@@ -654,26 +654,26 @@
 }
 
 .adb-packages-table thead {
-    background: #f8f9fa;
+    background: var(--obs-bg);
 }
 
 .adb-packages-table th {
     padding: 12px;
     text-align: left;
     font-weight: 600;
-    color: #495057;
-    border-bottom: 2px solid #dee2e6;
+    color: #d2cbe4;
+    border-bottom: 2px solid var(--obs-edge);
 }
 
 .adb-packages-table td {
     padding: 12px;
-    border-bottom: 1px solid #e9ecef;
+    border-bottom: 1px solid var(--obs-edge);
 }
 
 .adb-package-name {
     font-family: monospace;
     font-size: 13px;
-    color: #333;
+    color: var(--obs-text);
 }
 
 .adb-btn-clear,
@@ -717,7 +717,7 @@
 }
 
 .adb-btn-force-stop {
-    background: #2196f3;
+    background: #af84fa;
     color: white;
 }
 
@@ -740,17 +740,17 @@
 }
 
 .adb-modal-content {
-    background: white;
+    background: var(--obs-bg);
     border-radius: 12px;
     width: 90%;
     max-width: 500px;
     box-shadow: 0 8px 32px rgba(0,0,0,0.2);
-    border: 1px solid #e9ecef;
+    border: 1px solid var(--obs-edge);
 }
 
 .adb-modal-header {
     padding: 20px;
-    border-bottom: 1px solid #eee;
+    border-bottom: 1px solid var(--obs-edge);
     display: flex;
     justify-content: space-between;
     align-items: center;
@@ -759,7 +759,7 @@
 .adb-modal-header h3 {
     margin: 0;
     font-size: 18px;
-    color: #333;
+    color: var(--obs-text);
 }
 
 .adb-modal-close {
@@ -767,7 +767,7 @@
     border: none;
     font-size: 24px;
     cursor: pointer;
-    color: #666;
+    color: #bdb5ce;
     padding: 0;
     width: 30px;
     height: 30px;
@@ -777,7 +777,7 @@
 }
 
 .adb-modal-close:hover {
-    color: #333;
+    color: var(--obs-text);
 }
 
 .adb-modal-body {
@@ -792,13 +792,13 @@
     display: block;
     margin-bottom: 8px;
     font-weight: 500;
-    color: #333;
+    color: var(--obs-text);
 }
 
 .adb-form-input {
     width: 100%;
     padding: 10px;
-    border: 1px solid #ddd;
+    border: 1px solid var(--obs-edge);
     border-radius: 4px;
     font-size: 14px;
     box-sizing: border-box;
@@ -806,7 +806,7 @@
 
 .adb-modal-footer {
     padding: 20px;
-    border-top: 1px solid #eee;
+    border-top: 1px solid var(--obs-edge);
     display: flex;
     justify-content: flex-end;
     gap: 10px;
@@ -814,7 +814,7 @@
 
 .adb-btn-primary {
     padding: 10px 20px;
-    background: #4285f4;
+    background: #7041b4;
     color: white;
     border: none;
     border-radius: 4px;
@@ -824,13 +824,13 @@
 }
 
 .adb-btn-primary:hover {
-    background: #357ae8;
+    background: #593291;
 }
 
 .adb-btn-secondary {
     padding: 10px 20px;
-    background: #f5f5f5;
-    color: #333;
+    background: #272335;
+    color: var(--obs-text);
     border: none;
     border-radius: 4px;
     cursor: pointer;
@@ -839,7 +839,7 @@
 }
 
 .adb-btn-secondary:hover {
-    background: #e0e0e0;
+    background: var(--obs-edge);
 }
 
 /* Placeholder */
@@ -850,7 +850,7 @@
 }
 
 .adb-tab-placeholder h3 {
-    color: #666;
+    color: #bdb5ce;
     margin-bottom: 10px;
 }
 
@@ -874,16 +874,16 @@
     align-items: center;
     margin-top: 20px;
     padding: 15px;
-    background: #f8f9fa;
+    background: var(--obs-bg);
     border-radius: 8px;
-    border: 1px solid #e9ecef;
+    border: 1px solid var(--obs-edge);
     flex-wrap: wrap;
     gap: 15px;
 }
 
 .adb-pagination-info {
     font-size: 14px;
-    color: #666;
+    color: #bdb5ce;
 }
 
 .adb-pagination-controls {
@@ -894,12 +894,12 @@
 
 .adb-pagination-btn {
     padding: 8px 12px;
-    background: white;
-    border: 1px solid #ced4da;
+    background: var(--obs-bg);
+    border: 1px solid var(--obs-edge);
     border-radius: 6px;
     cursor: pointer;
     font-size: 14px;
-    color: #495057;
+    color: #d2cbe4;
     transition: all 0.2s;
     display: flex;
     align-items: center;
@@ -908,22 +908,22 @@
 }
 
 .adb-pagination-btn:hover:not(:disabled) {
-    background: #4285f4;
+    background: #7041b4;
     color: white;
-    border-color: #4285f4;
-    box-shadow: 0 2px 4px rgba(66, 133, 244, 0.3);
+    border-color: #7041b4;
+    box-shadow: 0 2px 4px rgba(178, 124, 255, 0.3);
     transform: translateY(-1px);
 }
 
 .adb-pagination-btn:disabled {
     opacity: 0.5;
     cursor: not-allowed;
-    background: #f8f9fa;
+    background: var(--obs-bg);
 }
 
 .adb-pagination-page {
     font-size: 14px;
-    color: #333;
+    color: var(--obs-text);
     padding: 0 10px;
 }
 
@@ -935,31 +935,31 @@
 
 .adb-pagination-size label {
     font-size: 14px;
-    color: #666;
+    color: #bdb5ce;
 }
 
 .adb-pagination-select {
     padding: 6px 10px;
-    border: 1px solid #ced4da;
+    border: 1px solid var(--obs-edge);
     border-radius: 6px;
     font-size: 14px;
-    background: white;
+    background: var(--obs-bg);
     cursor: pointer;
     transition: border-color 0.2s;
 }
 
 .adb-pagination-select:hover {
-    border-color: #4285f4;
+    border-color: #7041b4;
 }
 
 .adb-pagination-select:focus {
     outline: none;
-    border-color: #4285f4;
-    box-shadow: 0 0 0 3px rgba(66, 133, 244, 0.1);
+    border-color: #7041b4;
+    box-shadow: 0 0 0 3px rgba(178, 124, 255, 0.1);
 }
 
 /* Responsive */
-@media (max-width: 1024px) {
+@media (max-width: 1240px) {
     .adb-main-content {
         flex-direction: column;
     }
@@ -1006,3 +1006,17 @@
     }
 }
 
+
+.adb-gui-container { margin:0; padding:0; background:transparent; box-shadow:none; }
+.adb-header, .adb-section, .adb-tabs, .adb-right-panel { background:var(--obs-panel); border:1px solid var(--obs-edge); }
+.adb-header-content, .adb-connect-form, .adb-packages-header, .adb-pagination-controls { flex-wrap:wrap; }
+.adb-right-panel, .adb-connect-form, .adb-input { min-width:0; max-width:100%; }
+.adb-tabs { overflow-x:auto; }
+.adb-tab { flex-shrink:0; }
+.adb-tab.active { background:#43305f; color:#ebdcff; }
+.adb-gui-container input, .adb-gui-container select { background-color:var(--obs-bg); color:var(--obs-text); }
+@media(max-width:600px) {
+  .adb-header, .adb-section, .adb-right-panel { padding:12px; }
+  .adb-connect-form { width:100%; }
+  .adb-gui-container [class$="table-container"] { min-width:0; overflow:auto; }
+}
