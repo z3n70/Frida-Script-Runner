@@ -14,18 +14,22 @@ TEMPLATES = ROOT / "templates"
 class LayoutTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        tree = ast.parse((ROOT / "frida_script.py").read_text(encoding="utf-8"))
-        cls.routes = {
-            node.name for node in tree.body if isinstance(node, ast.FunctionDef)
-            if any(isinstance(d, ast.Call) and isinstance(d.func, ast.Attribute)
-                   and d.func.attr == "route" for d in node.decorator_list)
-        }
-        cls.pages = {
-            call.args[0].value for call in ast.walk(tree)
-            if isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
-            and call.func.id == "render_template" and call.args
-            and isinstance(call.args[0], ast.Constant)
-        }
+        sources = [ROOT / "frida_script.py", *sorted((ROOT / "fsr").glob("*.py"))]
+        cls.routes = set()
+        cls.pages = set()
+        for src in sources:
+            tree = ast.parse(src.read_text(encoding="utf-8"))
+            cls.routes.update(
+                node.name for node in tree.body if isinstance(node, ast.FunctionDef)
+                if any(isinstance(d, ast.Call) and isinstance(d.func, ast.Attribute)
+                       and d.func.attr == "route" for d in node.decorator_list)
+            )
+            cls.pages.update(
+                call.args[0].value for call in ast.walk(tree)
+                if isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+                and call.func.id == "render_template" and call.args
+                and isinstance(call.args[0], ast.Constant)
+            )
         cls.env = Environment(loader=FileSystemLoader(str(TEMPLATES)),
                               undefined=StrictUndefined, autoescape=True)
 

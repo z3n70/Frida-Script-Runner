@@ -1,318 +1,305 @@
 {% extends "base.html" %}
 
 {% block title %}
-    <title>Frida Script Runner | Main Menu</title>
+    <title>Frida Script Runner | Workbench</title>
 {% endblock %}
 
 {% block body %}
 
 <div class="container1 obs-home">
-  <div class="justify-content-center logo">
-    <img src="{{ url_for('static', filename='img/FSR-logo.png') }}" class="size-logo mt-3" alt="logo">
-    <h2 class="text-center white">Frida Script Runner</h2>
-  </div>
-  <div class="row g-3">
-    <div class="col-lg-6">
-      <div class="card shadow-sm runner-panel">
-        <div class="card-header bg-primary text-white">
-          <h2 class="h5 mb-0"><i class="bi bi-terminal"></i> Script Runner</h2>
+  <form class="obs-workbench" action="/run-frida">
+    <!-- Single-row Action Toolbar -->
+    <div class="obs-toolbar">
+      <div class="obs-toolbar-group obs-toolbar-pkg">
+        <input name="search-packages" type="text" class="form-control obs-search-pkg" id="searchInput" oninput="filterOptions()" placeholder="Filter pkg..." aria-label="Filter packages">
+        <select name="package" id="packageSelect" class="form-select obs-select-pkg" required aria-label="Select target package">
+          <option disabled selected>Loading packages...</option>
+        </select>
+        <button type="button" class="obs-icon-btn" onclick="loadPackages()" title="Refresh packages from device" aria-label="Refresh packages">
+          <i class="bi bi-arrow-clockwise"></i>
+        </button>
+        <button type="button" class="obs-icon-btn" onclick="restartFridaServer()" title="Restart Frida Server on device" aria-label="Restart Frida Server">
+          <i class="bi bi-bootstrap-reboot"></i>
+        </button>
+      </div>
+
+      <div class="obs-toolbar-group obs-toolbar-script">
+        <select name="selected_script" id="selectedScript" class="form-select" onchange="toggleAutoGenerateInput()" aria-label="Select bypass script">
+          <optgroup label="Android Scripts" data-directory="Script Directory 1">
+            {% for script in bypass_scripts_android %}
+              <option value="{{ script['file_name'] }}">{{ script['description'] }} - {{ script['file_name'] }}</option>
+            {% endfor %}
+          </optgroup>
+          <optgroup label="iOS Scripts" data-directory="Script Directory 2">
+            {% for script in bypass_scripts_ios %}
+              <option value="{{ script['file_name'] }}">{{ script['description'] }} - {{ script['file_name'] }}</option>
+            {% endfor %}
+          </optgroup>
+          <optgroup label="AI Generated">
+            <option value="auto_generate">✨ Auto Generate Script (AI)</option>
+          </optgroup>
+        </select>
+      </div>
+
+      <div class="obs-toolbar-group obs-toolbar-actions">
+        <button type="button" class="btn btn-primary" id="runBtn" title="Run Frida (Ctrl/Cmd + Enter)">
+          <i class="bi bi-play-fill"></i> Run
+        </button>
+        <button type="button" class="btn btn-outline-danger" id="stopBtn" title="Stop running Frida session">
+          <i class="bi bi-stop-fill"></i> Stop
+        </button>
+        <button type="button" class="btn btn-outline-warning" id="fixBtn" style="display: none;" title="Auto-fix script with AI">
+          <i class="bi bi-tools"></i> Fix
+        </button>
+      </div>
+    </div>
+
+    <!-- Resizable Split Workbench -->
+    <div class="obs-split" id="obsSplit">
+      <!-- Left Pane: Editor + AI + Codeshare + Args + Devices -->
+      <section class="obs-pane obs-editor-pane" id="obsLeftPane" aria-label="Script workbench">
+        <div class="obs-pane-tabs" role="tablist">
+          <button type="button" class="obs-tab-btn is-active" data-workbench-tab="editor" role="tab" aria-selected="true">
+            <i class="bi bi-code-slash"></i> Script
+          </button>
+          <button type="button" class="obs-tab-btn" data-workbench-tab="ai" role="tab" aria-selected="false">
+            <i class="bi bi-magic"></i> AI Generate
+          </button>
+          <button type="button" class="obs-tab-btn" data-workbench-tab="codeshare" role="tab" aria-selected="false">
+            <i class="bi bi-cloud-download"></i> Codeshare
+          </button>
+          <button type="button" class="obs-tab-btn" data-workbench-tab="args" role="tab" aria-selected="false">
+            <i class="bi bi-sliders"></i> CLI Args
+          </button>
+          <button type="button" class="obs-tab-btn" data-workbench-tab="devices" role="tab" aria-selected="false">
+            <i class="bi bi-phone"></i> Devices
+          </button>
         </div>
-        <div class="card-body bg-white">
-          <div class="p-3 border rounded bg-white">
-            <form class="obs-layout" action="/run-frida">
-              <details class="obs-device">
-                <summary>Devices &amp; server status</summary>
-              <div class="row mb-3">
-                <div class="col-8">
-                  <div class="d-flex justify-content-between align-items-center mb-2">
-                    <h3 class="h6 fw-bold text-dark mb-0"><i class="bi bi-phone"></i> Connected Devices</h3>
-                  </div>
-                  <div id="devicesContainer">
-                    {% if connected_device %}
-                      {% for device in connected_device %}
-                        {% if "device_id" in device or "serial_number" in device %}
-                          <p class="mb-1">Android Device: <i class="bi bi-android text-success"></i> {{ device.model }}</p>
-                          <p class="mb-1">Serial: {{ device.serial_number }}</p>
-                          <p class="mb-1">Android Version: {{device.versi_andro}}</p>
-                        {% elif "UDID" in device %}
-                          <p class="mb-1">Device: <i class="bi bi-apple text-dark"></i> {{ device.model }}</p>
-                          <p class="mb-1">UDID: {{ device.UDID }}</p>
-                        {% else %}
-                          <p class="mb-1">Device: {{ device.get("device_id", "Unknown") }}</p>
-                        {% endif %}
-                      {% endfor %}
-                    {% else %}
-                      <p class="text-danger">No device connected</p>
-                      <small class="text-muted">Make sure your device is connected via USB and USB debugging is enabled.</small>
-                    {% endif %}
-                  </div>
-                </div>
+
+        <!-- Tab: Script Editor -->
+        <div class="obs-tab-panel obs-editor-panel is-active" data-workbench-panel="editor" role="tabpanel">
+          <div id="monacoEditorContainer"></div>
+          <textarea class="form-control" name="script_content" id="scriptContent" style="display:none;"></textarea>
+        </div>
+
+        <!-- Tab: AI Generate -->
+        <div class="obs-tab-panel obs-panel-pad" data-workbench-panel="ai" role="tabpanel">
+          <div id="autoGenerateDiv">
+            <label for="autoGeneratePrompt" class="form-label">
+              <i class="bi bi-magic"></i> Describe what you want to hook or bypass
+            </label>
+            <textarea class="form-control" id="autoGeneratePrompt" rows="6"
+                      placeholder="Examples:&#10;• Hook MainActivity.onCreate method&#10;• Bypass SSL pinning in OkHttp library&#10;• Hook native function strcmp in libc.so&#10;• Intercept calls to SharedPreferences.getString&#10;• Bypass root detection in RootBeer library"></textarea>
+            <div class="mt-2 small text-muted">
+              <i class="bi bi-info-circle"></i>
+              Works with Codex / Claude bridge &amp; Ghidra/JADX MCP context when configured.
+            </div>
+            <div class="mt-3 d-flex align-items-center gap-2">
+              <button type="button" class="btn btn-success btn-sm" onclick="generateFridaScript()">
+                <i class="bi bi-cpu"></i> Generate Script
+              </button>
+              <span class="small text-muted">Generated script loads directly into the Editor tab.</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab: Codeshare -->
+        <div class="obs-tab-panel obs-panel-pad" data-workbench-panel="codeshare" role="tabpanel">
+          <div>
+            <label for="codeshareSearchInput" class="form-label">
+              <i class="bi bi-cloud-download"></i> Search Frida Codeshare
+            </label>
+            <input type="text" class="form-control" id="codeshareSearchInput" placeholder="Type keyword (e.g. ssl, root, okhttp, ios)..." autocomplete="off">
+            <small class="text-muted d-block mt-2">Typing opens the Codeshare picker modal; selecting a snippet loads it into the Editor.</small>
+          </div>
+        </div>
+
+        <!-- Tab: CLI Args -->
+        <div class="obs-tab-panel obs-panel-pad" data-workbench-panel="args" role="tabpanel">
+          <div>
+            <label for="fridaArgs" class="form-label">Additional Frida CLI Parameters</label>
+            <input type="text" class="form-control" id="fridaArgs" name="frida_args" placeholder="e.g. --no-pause --realm=emulated">
+            <small class="text-muted d-block mt-2">
+              Appended to the command: <code>frida -U -f &lt;package&gt; -l &lt;script&gt; [args]</code>
+            </small>
+          </div>
+        </div>
+
+        <!-- Tab: Devices & Frida Server -->
+        <div class="obs-tab-panel obs-panel-pad" data-workbench-panel="devices" role="tabpanel">
+          <div class="obs-device">
+            <div class="mb-3">
+              <div class="d-flex justify-content-between align-items-center mb-2">
+                <h3 class="h6 fw-bold mb-0"><i class="bi bi-phone"></i> Connected Devices</h3>
               </div>
-              
-              <!-- Frida Server Status -->
-              <div class="mb-3">
-                <div class="d-flex justify-content-between align-items-center mb-2">
-                  <h3 class="h6 fw-bold text-dark mb-0"><i class="bi bi-server"></i> Frida Server Status</h3>
-                  <button type="button" class="btn btn-sm btn-outline-secondary" onclick="manualRefreshStatus()" title="Perbarui status Frida server tanpa reload halaman (auto-refresh setiap 10 detik)">
-                    <i class="bi bi-arrow-clockwise"></i> Refresh Status
-                  </button>
-                </div>
-                {% if frida_status %}
-                  {% for device_id, status in frida_status.items() %}
-                    <div class="card border-0 bg-light mb-2" data-device-id="{{ device_id }}">
-                      <div class="card-body p-2">
-                        <div class="row align-items-center">
-                          <div class="col-8">
-                            <small class="text-muted">
-                              {% if "device_id" in status.device_info %}
-                                <i class="bi bi-android text-success"></i> {{ status.device_info.model }}
-                              {% else %}
-                                <i class="bi bi-apple text-dark"></i> {{ status.device_info.model }}
-                              {% endif %}
-                            </small>
-                            <div class="d-flex align-items-center mt-1">
-                              <span class="badge {% if status.installed %}bg-success{% else %}bg-warning{% endif %} me-2">
-                                <i class="bi {% if status.installed %}bi-check-circle{% else %}bi-exclamation-triangle{% endif %}"></i>
-                                {% if status.installed %}
-                                  {% if status.frida_server_name %}{{ status.frida_server_name }}{% else %}Installed{% endif %}
-                                {% else %}Not Installed{% endif %}
-                              </span>
-                              <span class="badge {% if status.running %}bg-success{% else %}bg-danger{% endif %}">
-                                <i class="bi {% if status.running %}bi-play-circle{% else %}bi-stop-circle{% endif %}"></i>
-                                {% if status.running %}Running{% else %}Stopped{% endif %}
-                              </span>
-                            </div>
-                          </div>
-                          <div class="col-4 text-end">
+              <div id="devicesContainer">
+                {% if connected_device %}
+                  {% for device in connected_device %}
+                    {% if "device_id" in device or "serial_number" in device %}
+                      <p class="mb-1">Android Device: <i class="bi bi-android text-success"></i> {{ device.model }}</p>
+                      <p class="mb-1 small text-muted">Serial: {{ device.serial_number }}</p>
+                      <p class="mb-1 small text-muted">Android Version: {{device.versi_andro}}</p>
+                    {% elif "UDID" in device %}
+                      <p class="mb-1">Device: <i class="bi bi-apple"></i> {{ device.model }}</p>
+                      <p class="mb-1 small text-muted">UDID: {{ device.UDID }}</p>
+                    {% else %}
+                      <p class="mb-1">Device: {{ device.get("device_id", "Unknown") }}</p>
+                    {% endif %}
+                  {% endfor %}
+                {% else %}
+                  <p class="text-danger mb-1">No device connected</p>
+                  <small class="text-muted">Make sure your device is connected via USB and USB debugging is enabled.</small>
+                {% endif %}
+              </div>
+            </div>
+
+            <div>
+              <div class="d-flex justify-content-between align-items-center mb-2">
+                <h3 class="h6 fw-bold mb-0"><i class="bi bi-server"></i> Frida Server Status</h3>
+                <button type="button" class="btn btn-sm btn-outline-secondary" onclick="manualRefreshStatus()" title="Refresh Frida server status">
+                  <i class="bi bi-arrow-clockwise"></i> Refresh
+                </button>
+              </div>
+              {% if frida_status %}
+                {% for device_id, status in frida_status.items() %}
+                  <div class="card border mb-2" data-device-id="{{ device_id }}">
+                    <div class="card-body p-2">
+                      <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
+                        <div>
+                          <small class="text-muted d-block">
                             {% if "device_id" in status.device_info %}
-                              {% if not status.running %}
-                                <div class="d-flex flex-column gap-1">
-                                  <button class="btn btn-sm btn-success start-frida-server" data-device-id="{{ device_id }}">
-                                    <i class="bi bi-play-fill"></i> Start
-                                  </button>
-                                  <div class="form-check form-check-sm">
-                                    <input class="form-check-input force-download-checkbox" type="checkbox" id="force-download-{{ device_id }}">
-                                    <label class="form-check-label small" for="force-download-{{ device_id }}">
-                                      Force Download
-                                    </label>
-                                  </div>
-                                </div>
-                              {% else %}
-                                <button class="btn btn-sm btn-danger stop-frida-server" data-device-id="{{ device_id }}">
-                                  <i class="bi bi-stop-fill"></i> Stop
-                                </button>
-                              {% endif %}
+                              <i class="bi bi-android text-success"></i> {{ status.device_info.model }}
                             {% else %}
-                              <span class="text-muted small">iOS - No Server Needed</span>
+                              <i class="bi bi-apple"></i> {{ status.device_info.model }}
                             {% endif %}
+                          </small>
+                          <div class="d-flex align-items-center mt-1 gap-1">
+                            <span class="badge {% if status.installed %}bg-success{% else %}bg-warning{% endif %}">
+                              <i class="bi {% if status.installed %}bi-check-circle{% else %}bi-exclamation-triangle{% endif %}"></i>
+                              {% if status.installed %}
+                                {% if status.frida_server_name %}{{ status.frida_server_name }}{% else %}Installed{% endif %}
+                              {% else %}Not Installed{% endif %}
+                            </span>
+                            <span class="badge {% if status.running %}bg-success{% else %}bg-danger{% endif %}">
+                              <i class="bi {% if status.running %}bi-play-circle{% else %}bi-stop-circle{% endif %}"></i>
+                              {% if status.running %}Running{% else %}Stopped{% endif %}
+                            </span>
                           </div>
+                        </div>
+                        <div>
+                          {% if "device_id" in status.device_info %}
+                            {% if not status.running %}
+                              <div class="d-flex align-items-center gap-2">
+                                <div class="form-check form-check-sm mb-0">
+                                  <input class="form-check-input force-download-checkbox" type="checkbox" id="force-download-{{ device_id }}">
+                                  <label class="form-check-label small" for="force-download-{{ device_id }}">Force DL</label>
+                                </div>
+                                <button type="button" class="btn btn-sm btn-success start-frida-server" data-device-id="{{ device_id }}">
+                                  <i class="bi bi-play-fill"></i> Start
+                                </button>
+                              </div>
+                            {% else %}
+                              <button type="button" class="btn btn-sm btn-danger stop-frida-server" data-device-id="{{ device_id }}">
+                                <i class="bi bi-stop-fill"></i> Stop
+                              </button>
+                            {% endif %}
+                          {% else %}
+                            <span class="text-muted small">iOS — No Server Needed</span>
+                          {% endif %}
                         </div>
                       </div>
                     </div>
-                  {% endfor %}
-                {% else %}
-                  <div class="alert alert-warning">
-                    <i class="bi bi-exclamation-triangle"></i>
-                    <small>No devices connected or Frida server status unavailable</small>
                   </div>
-                {% endif %}
-              </div>
-              </details>
-              <div class="obs-editor">
-              <div class="mb-3">
-                <label for="search-packages" class="form-label">Search Packages</label>
-                <div class="input-group">
-                  <span class="input-group-text"><i class="bi bi-search"></i></span>
-                  <input name="search-packages" type="text" class="form-control" id="searchInput" oninput="filterOptions()" placeholder="Search for package...">
+                {% endfor %}
+              {% else %}
+                <div class="alert alert-warning mb-0">
+                  <i class="bi bi-exclamation-triangle"></i>
+                  <small>No devices connected or Frida server status unavailable</small>
                 </div>
-              </div>
-              <div class="row g-3">
-                <div class="col-md-6">
-                  <label for="packageSelect" class="form-label">Select Package</label>
-                  <select name="package" id="packageSelect" class="form-select" required>
-                    <option disabled selected>Loading packages...</option>
-                  </select>
-                  <div class="mt-2">
-                    <button type="button" class="btn btn-sm btn-outline-primary" onclick="loadPackages()">
-                      <i class="bi bi-arrow-clockwise"></i> Refresh Packages
-                    </button>
-                    <button type="button" class="btn btn-sm btn-outline-warning ms-2" onclick="restartFridaServer()">
-                      <i class="bi bi-arrow-clockwise"></i> Restart Frida Server
-                    </button>
-                    <small class="text-muted d-block mt-1">Start Frida Server first, then click Refresh. Use Restart if packages don't load.</small>
-                  </div>
-                </div>
-      
-                <div class="col-md-6">
-                  <label for="selected_script" class="form-label">Select Bypass Script</label>
-                  <select name="selected_script" id="selectedScript" class="form-select" onchange="toggleAutoGenerateInput()">
-                    <optgroup label="Android Scripts" data-directory="Script Directory 1">
-                      {% for script in bypass_scripts_android %}
-                        <option value="{{ script['file_name'] }}">{{ script['description'] }} - {{ script['file_name'] }}</option>
-                      {% endfor %}
-                    </optgroup>
-                    <optgroup label="iOS Scripts" data-directory="Script Directory 2">
-                      {% for script in bypass_scripts_ios %}
-                        <option value="{{ script['file_name'] }}">{{ script['description'] }} - {{ script['file_name'] }}</option>
-                      {% endfor %}
-                    </optgroup>
-                    <optgroup label="AI Generated">
-                      <option value="auto_generate">Auto Generate Script</option>
-                    </optgroup>
-                  </select>
-                </div>
-              </div>
-              
-              <!-- Auto Generate Script Input -->
-              <div class="mb-3" id="autoGenerateDiv" style="display: none;">
-                <label for="autoGeneratePrompt" class="form-label">
-                  <i class="bi bi-magic"></i> Describe what you want to hook or bypass
-                </label>
-                <textarea class="form-control" id="autoGeneratePrompt" rows="3" 
-                          placeholder="Examples:&#10;• Hook MainActivity.onCreate method&#10;• Bypass SSL pinning in OkHttp library&#10;• Hook native function strcmp in libc.so&#10;• Intercept calls to SharedPreferences.getString&#10;• Bypass root detection in RootBeer library&#10;• Hook Java.use('android.telephony.TelephonyManager').getDeviceId"></textarea>
-                <div class="mt-2">
-                  <small class="text-muted">
-                    <i class="bi bi-info-circle"></i> 
-                    <strong>Examples:</strong><br>
-                    • <strong>Java Classes:</strong> Hook MainActivity.onCreate method<br>
-                    • <strong>Native Libraries:</strong> Hook strcmp function in libc.so<br>
-                    • <strong>Security Bypass:</strong> Bypass SSL pinning in OkHttp<br>
-                    • <strong>API Methods:</strong> Intercept TelephonyManager.getDeviceId calls
-                  </small>
-                </div>
-                <div class="mt-2">
-                  <button type="button" class="btn btn-success btn-sm" onclick="generateFridaScript()">
-                    <i class="bi bi-cpu"></i> Generate Script
-                  </button>
-                </div>
-              </div>
-              
-              <br>
-              <!-- frida codeshare search -->
-              <div class="mb-3">
-                <label for="codeshareSearchInput" class="form-label">Search Frida Codeshare Script</label>
-                <input type="text" class="form-control" id="codeshareSearchInput" placeholder="Search Frida script..." autocomplete="off">
-                                
-                <div class="modal fade" id="codeshareResultsModal" tabindex="-1" aria-labelledby="codeshareResultsLabel" aria-hidden="true">
-                  <div class="modal-dialog modal-lg modal-dialog-scrollable">
-                    <div class="modal-content">
-                      <div class="modal-header bg-primary text-white">
-                        <h5 class="modal-title">Search Frida Codeshare Script</h5>
-                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-                      </div>
-                      <div class="modal-body">
-                        <input type="text" id="modalSearchInput" class="form-control mb-3" placeholder="Search in modal...">
-                        <div id="modalResults"></div>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
+              {% endif %}
+            </div>
+          </div>
+        </div>
 
-              <div class="mb-3">
-                <label for="script_content" class="form-label">Script Content</label>
-                <!-- Monaco Editor Container -->
-                <div id="monacoEditorContainer" style="height: 300px; border: 1px solid #ced4da; border-radius: 0.375rem; overflow: hidden;"></div>
-                <textarea class="form-control" name="script_content" id="scriptContent" style="display:none;"></textarea>
-              </div>
+        <!-- Editor Footer -->
+        <div class="obs-editor-footer">
+          <div class="form-check">
+            <input class="form-check-input" type="checkbox" value="0" name="use_custom_script" id="customScriptCheckbox" onchange="toggleCustomScript()">
+            <label class="form-check-label" for="customScriptCheckbox">Use Custom Script</label>
+          </div>
+          <span class="obs-editor-hint d-none d-md-inline">JavaScript · Monaco · Ctrl+Enter to Run</span>
+        </div>
+      </section>
 
-              <!-- Additional Frida CLI Parameters -->
-              <div class="mb-3">
-                <label for="fridaArgs" class="form-label">Additional Frida Parameters</label>
-                <input type="text" class="form-control" id="fridaArgs" name="frida_args" placeholder="e.g. --no-pause --realm=usb">
-                <small class="text-muted">These are appended to the frida command. Example full: frida -U -f &lt;package&gt; -l &lt;script&gt; --no-pause</small>
-              </div>
-    
-              <div class="d-flex justify-content-between align-items-center">
-                <div class="form-check">
-                  <input class="form-check-input" type="checkbox" value="0" name="use_custom_script" id="customScriptCheckbox" onchange="toggleCustomScript()">
-                  <label class="form-check-label" for="use_custom_script">
-                    Use Custom Script
-                  </label>
-                </div>
-                <div>
-                  <button type="button" class="btn btn-primary" id="runBtn">
-                    <i class="bi bi-play-fill"></i> Run Frida
-                  </button>
-                  <button type="button" class="btn btn-outline-danger" id="stopBtn">
-                    <i class="bi bi-stop-fill"></i> Stop
-                  </button>
-                  <button type="button" class="btn btn-outline-warning" id="fixBtn" style="display: none;">
-                    <i class="bi bi-tools"></i> Fix Script
-                  </button>
-                </div>
-              </div>
-              </div>
-            </form>
-          </div>
+      <!-- Draggable Split Handle (Desktop) -->
+      <div class="obs-splitter" id="obsSplitter" role="separator" aria-orientation="vertical" aria-label="Resize editor and console panes" tabindex="0"></div>
+
+      <!-- Right Pane: Tabbed Console + Filter + REPL -->
+      <section class="obs-pane obs-console-pane" id="obsRightPane" aria-label="Frida console and logs">
+        <div class="obs-pane-tabs" role="tablist">
+          <button type="button" class="obs-tab-btn is-active" data-console-tab="frida" role="tab" aria-selected="true">
+            <i class="bi bi-terminal"></i> Frida Output
+            <span class="obs-tab-badge" id="fridaLogBadge" hidden>0</span>
+          </button>
+          <button type="button" class="obs-tab-btn" data-console-tab="fsr" role="tab" aria-selected="false">
+            <i class="bi bi-journal-text"></i> FSR Logs
+            <span class="obs-tab-badge" id="fsrLogBadge" hidden>0</span>
+          </button>
         </div>
-      </div>
-    </div>
-    
-    <div class="col-lg-6">
-      <div class="terminal-fsr mb-3" style="height: 300px;">
-        <div class="head-terminal">
-          <div class="row g-0 align-items-center">
-            <div class="col-auto">
-              <div class="d-flex flex-row">
-                <div class="circle-red"></div>
-                <div class="circle-yellow"></div>
-                <div class="circle-green"></div>
-              </div>
-            </div>
-            <div class="col title-fsr ps-2">
-              <span>FSR Logs</span>
-            </div>
-            <div class="col-auto">
-              <button type="button" class="btn btn-sm btn-outline-secondary" onclick="clearFSRLogs()">
-                <i class="bi bi-trash"></i> Clear
-              </button>
-            </div>
-          </div>
+
+        <div class="obs-console-bar">
+          <input type="text" class="obs-console-search" id="consoleFilterInput" placeholder="Filter logs..." aria-label="Filter console logs">
+          <button type="button" class="obs-mini-btn is-active" id="consoleAutoScrollBtn" title="Toggle auto-scroll">
+            <i class="bi bi-arrow-down-circle"></i> <span class="d-none d-xl-inline">Follow</span>
+          </button>
+          <button type="button" class="obs-mini-btn" id="consoleCopyBtn" title="Copy active log">
+            <i class="bi bi-clipboard"></i>
+          </button>
+          <button type="button" class="obs-mini-btn" id="consoleClearBtn" title="Clear active log">
+            <i class="bi bi-trash"></i>
+          </button>
         </div>
-        <div class="cli" style="height: calc(100% - 38px); overflow-y: auto;">
-          <div class="cli-content p-2" id="outputContainer">
-          </div>
-        </div>
-      </div>
-      
-      <div class="terminal-fsr" style="height: 400px; display: flex; flex-direction: column;">
-        <div class="head-terminal">
-          <div class="row g-0 align-items-center">
-            <div class="col-auto">
-              <div class="d-flex flex-row">
-                <div class="circle-red"></div>
-                <div class="circle-yellow"></div>
-                <div class="circle-green"></div>
-              </div>
-            </div>
-            <div class="col title-fsr ps-2">
-              <span>Frida Logs</span>
-            </div>
-          </div>
-        </div>
-        <div class="cli" style="flex: 1 1 auto; overflow-y: auto;">
-          <div class="cli-content-terminal p-2" id="clearOutput">
+
+        <!-- Console Tab 1: Frida Output -->
+        <div class="obs-tab-panel is-active" data-console-panel="frida" role="tabpanel">
+          <div class="obs-console-body" id="clearOutput">
             <p class="wraptext mb-0" id="outputFrida"></p>
             <div id="output-list"></div>
           </div>
         </div>
-        <div class="terminal-footer p-2">
-          <label for="fridaCommandInput" class="form-label small mb-1">Send Command to Frida</label>
-          <div class="input-group input-group-sm mb-1">
-            <input type="text" class="form-control" id="fridaCommandInput" placeholder="Type a Frida REPL command (e.g., %resume)">
-            <button class="btn btn-outline-primary" type="button" id="sendFridaInputBtn">Send</button>
-          </div>
-          <small class="text-muted">Sends text to the running frida process stdin (REPL).</small>
+
+        <!-- Console Tab 2: FSR System Logs -->
+        <div class="obs-tab-panel" data-console-panel="fsr" role="tabpanel">
+          <div class="obs-console-body" id="outputContainer"></div>
+        </div>
+
+        <!-- Integrated REPL Input -->
+        <div class="obs-repl-bar">
+          <span class="obs-repl-prompt" aria-hidden="true">&gt;</span>
+          <input type="text" id="fridaCommandInput" placeholder="Frida REPL command (e.g. %resume, %reload)..." autocomplete="off">
+          <button class="btn btn-sm btn-outline-primary" type="button" id="sendFridaInputBtn">Send</button>
+        </div>
+      </section>
+    </div>
+  </form>
+
+  <!-- Codeshare Modal -->
+  <div class="modal fade" id="codeshareResultsModal" tabindex="-1" aria-labelledby="codeshareResultsLabel" aria-hidden="true">
+    <div class="modal-dialog modal-lg modal-dialog-scrollable">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h5 class="modal-title" id="codeshareResultsLabel"><i class="bi bi-cloud-download me-2"></i>Frida Codeshare</h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+        <div class="modal-body">
+          <input type="text" id="modalSearchInput" class="form-control mb-3" placeholder="Search Codeshare snippets...">
+          <div id="modalResults"></div>
         </div>
       </div>
     </div>
   </div>
-  
-  <div class="dashboard-footer text-center mt-4 mb-3 w-100">
-    <a class="credit d-inline-block" href="https://secrash.com" target="_blank"><span>2025 © Secrash</span></a>
-  </div>
 </div>
-<script src="{{ url_for('static', filename='js/custom.js') }}"></script>
+
+<script src="{{ url_for('static', filename='js/custom.js', v=css_version) }}"></script>
 
 {% endblock %}

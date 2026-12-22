@@ -1,36 +1,34 @@
 .adb-gui-container {
     max-width: 1400px;
-    margin: 20px auto;
-    padding: 30px;
+    margin: 0 auto;
+    padding: 16px;
     background: var(--obs-panel);
-    border-radius: 12px;
-    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.1);
-    min-height: calc(100vh - 40px);
+    border: 1px solid var(--obs-edge);
+    border-radius: var(--obs-radius);
+    min-height: calc(100vh - var(--obs-topbar-h) - 40px);
 }
 
 /* Header */
 .adb-header {
-    background: var(--obs-bg);
-    border-radius: 10px;
-    padding: 20px 25px;
-    margin-bottom: 20px;
-    box-shadow: 0 2px 8px rgba(0,0,0,0.08);
+    background: var(--obs-surface);
+    border-radius: var(--obs-radius);
+    padding: 12px 16px;
+    margin-bottom: 14px;
     border: 1px solid var(--obs-edge);
 }
 
 .adb-header-content {
     display: flex;
     align-items: center;
-    gap: 15px;
+    gap: 12px;
 }
 
 .adb-logo {
-    width: 32px;
-    height: 32px;
+    display: none;
 }
 
 .adb-title {
-    font-size: 24px;
+    font-size: 1.15rem;
     font-weight: 600;
     color: var(--obs-text);
     margin: 0;
@@ -60,22 +58,19 @@
 }
 
 .adb-btn-connect {
-    padding: 8px 20px;
-    background: #7041b4;
-    color: white;
+    padding: 7px 16px;
+    background: var(--obs-purple);
+    color: #130f1e;
     border: none;
     border-radius: 6px;
     cursor: pointer;
-    font-size: 14px;
-    font-weight: 500;
-    transition: all 0.2s;
-    box-shadow: 0 2px 4px rgba(178, 124, 255, 0.3);
+    font-size: 13px;
+    font-weight: 600;
+    transition: background 0.15s ease;
 }
 
 .adb-btn-connect:hover {
-    background: #593291;
-    box-shadow: 0 4px 8px rgba(178, 124, 255, 0.4);
-    transform: translateY(-1px);
+    background: var(--obs-purple-hover);
 }
 
 /* Tabs */

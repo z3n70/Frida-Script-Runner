@@ -11,22 +11,124 @@ stopButton.disabled = true;
 fixButton.style.display = "none";
 
 window.monacoEditor = null;
+var autoScrollConsole = true;
+var activeConsoleTab = "frida";
+var unreadCounts = { frida: 0, fsr: 0 };
 
-// Initialize Monaco Editor
+function switchWorkbenchTab(tabName) {
+  document.querySelectorAll('[data-workbench-tab]').forEach(function (btn) {
+    var active = btn.getAttribute('data-workbench-tab') === tabName;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
+  document.querySelectorAll('[data-workbench-panel]').forEach(function (panel) {
+    panel.classList.toggle('is-active', panel.getAttribute('data-workbench-panel') === tabName);
+  });
+  if (tabName === 'editor' && window.monacoEditor) {
+    setTimeout(function () { window.monacoEditor.layout(); }, 30);
+  }
+}
+
+function switchConsoleTab(tabName) {
+  activeConsoleTab = tabName;
+  unreadCounts[tabName] = 0;
+  updateConsoleBadge(tabName);
+  document.querySelectorAll('[data-console-tab]').forEach(function (btn) {
+    var active = btn.getAttribute('data-console-tab') === tabName;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
+  document.querySelectorAll('[data-console-panel]').forEach(function (panel) {
+    panel.classList.toggle('is-active', panel.getAttribute('data-console-panel') === tabName);
+  });
+  applyConsoleFilter();
+  scrollActiveConsole();
+}
+
+function updateConsoleBadge(tabName) {
+  var badge = document.getElementById(tabName === 'frida' ? 'fridaLogBadge' : 'fsrLogBadge');
+  if (!badge) return;
+  if (unreadCounts[tabName] > 0 && activeConsoleTab !== tabName) {
+    badge.textContent = unreadCounts[tabName] > 99 ? '99+' : String(unreadCounts[tabName]);
+    badge.hidden = false;
+  } else {
+    badge.hidden = true;
+  }
+}
+
+function scrollActiveConsole() {
+  if (!autoScrollConsole) return;
+  var el = activeConsoleTab === 'frida'
+    ? document.getElementById('clearOutput')
+    : document.getElementById('outputContainer');
+  if (el) el.scrollTop = el.scrollHeight;
+}
+
+function applyConsoleFilter() {
+  var filterInput = document.getElementById('consoleFilterInput');
+  var query = filterInput ? filterInput.value.trim().toLowerCase() : '';
+  var outputList = document.getElementById('output-list');
+  if (outputList) {
+    Array.from(outputList.children).forEach(function (node) {
+      var text = (node.textContent || '').toLowerCase();
+      node.classList.toggle('obs-log-hidden', query.length > 0 && !text.includes(query));
+    });
+  }
+  var fsrContainer = document.getElementById('outputContainer');
+  if (fsrContainer) {
+    Array.from(fsrContainer.querySelectorAll('.obs-fsr-line')).forEach(function (node) {
+      var text = (node.textContent || '').toLowerCase();
+      node.classList.toggle('obs-log-hidden', query.length > 0 && !text.includes(query));
+    });
+  }
+}
+
+// Initialize Monaco Editor with custom Obsidian Workbench theme
 if (typeof require !== 'undefined') {
   require.config({ paths: { 'vs': 'https://cdnjs.cloudflare.com/ajax/libs/monaco-editor/0.34.1/min/vs' }});
   require(['vs/editor/editor.main'], function() {
     var container = document.getElementById('monacoEditorContainer');
     if (container) {
+      monaco.editor.defineTheme('obsidian-workbench', {
+        base: 'vs-dark',
+        inherit: true,
+        rules: [
+          { token: 'comment', foreground: '6e6685', fontStyle: 'italic' },
+          { token: 'keyword', foreground: 'c79bff' },
+          { token: 'string', foreground: '75e6b8' },
+          { token: 'number', foreground: 'ffc864' },
+          { token: 'identifier', foreground: 'efecf8' }
+        ],
+        colors: {
+          'editor.background': '#0d0b14',
+          'editor.foreground': '#efecf8',
+          'editorLineNumber.foreground': '#5a5370',
+          'editorLineNumber.activeForeground': '#b88cff',
+          'editor.lineHighlightBackground': '#1a1726',
+          'editor.selectionBackground': '#3d2d5c',
+          'editorCursor.foreground': '#b88cff',
+          'editorGutter.background': '#0d0b14',
+          'editorWidget.background': '#16141f',
+          'editorWidget.border': '#322d42'
+        }
+      });
       window.monacoEditor = monaco.editor.create(container, {
         value: document.getElementById('scriptContent').value || "",
         language: 'javascript',
-        theme: 'vs-dark',
+        theme: 'obsidian-workbench',
         automaticLayout: true,
-        minimap: { enabled: false }
+        minimap: { enabled: false },
+        fontSize: 13,
+        lineHeight: 20,
+        padding: { top: 10, bottom: 10 },
+        scrollBeyondLastLine: false,
+        smoothScrolling: true
       });
       window.monacoEditor.onDidChangeModelContent(() => {
         document.getElementById("scriptContent").value = window.monacoEditor.getValue();
+      });
+      window.monacoEditor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, function () {
+        if (runButton && !runButton.disabled) runButton.click();
       });
     }
   });
@@ -54,12 +156,26 @@ socket.on("output", function (data) {
   var listItem = document.createElement("pre");
   listItem.appendChild(document.createTextNode(`${data.data}`));
   outputList.appendChild(listItem);
+  if (activeConsoleTab !== 'frida') {
+    unreadCounts.frida += 1;
+    updateConsoleBadge('frida');
+  }
+  applyConsoleFilter();
+  scrollActiveConsole();
 });
 
 socket.on("fsr_log", function (data) {
   var outputContainer = document.getElementById("outputContainer");
-  outputContainer.innerHTML += `<span class="text-info">~</span> ${data.data} </br>`;
-  outputContainer.scrollTop = outputContainer.scrollHeight;
+  var line = document.createElement("div");
+  line.className = "obs-fsr-line";
+  line.innerHTML = `<span class="text-info">~</span> ${data.data}`;
+  outputContainer.appendChild(line);
+  if (activeConsoleTab !== 'fsr') {
+    unreadCounts.fsr += 1;
+    updateConsoleBadge('fsr');
+  }
+  applyConsoleFilter();
+  if (autoScrollConsole) outputContainer.scrollTop = outputContainer.scrollHeight;
 });
 
 function sendFridaInput() {
@@ -100,7 +216,7 @@ function loadPackages() {
   
   packageSelect.innerHTML = '<option disabled>Loading packages...</option>';
   refreshButton.disabled = true;
-  refreshButton.innerHTML = '<i class="bi bi-hourglass-split"></i> Loading...';
+  refreshButton.innerHTML = '<i class="bi bi-hourglass-split"></i>';
   
   fetch('/get-packages')
     .then(response => response.json())
@@ -138,7 +254,7 @@ function loadPackages() {
     })
     .finally(() => {
       refreshButton.disabled = false;
-      refreshButton.innerHTML = '<i class="bi bi-arrow-clockwise"></i> Refresh Packages';
+      refreshButton.innerHTML = '<i class="bi bi-arrow-clockwise"></i>';
     });
 }
 
@@ -208,7 +324,7 @@ function restartFridaServer() {
   
   const restartButton = document.querySelector('button[onclick="restartFridaServer()"]');
   restartButton.disabled = true;
-  restartButton.innerHTML = '<i class="bi bi-hourglass-split"></i> Restarting...';
+  restartButton.innerHTML = '<i class="bi bi-hourglass-split"></i>';
   
   fetch('/restart-frida-server', {
     method: 'POST',
@@ -251,7 +367,7 @@ function restartFridaServer() {
   })
   .finally(() => {
     restartButton.disabled = false;
-    restartButton.innerHTML = '<i class="bi bi-arrow-clockwise"></i> Restart Frida Server';
+    restartButton.innerHTML = '<i class="bi bi-bootstrap-reboot"></i>';
   });
 }
 
@@ -395,7 +511,7 @@ function runFrida() {
   console.log('Selected package:', packageValue);
   appendContent(`Selected package: ${packageValue}`);
   
-  if (packageValue.includes('----') || !packageValue || packageValue === 'undefined'){
+  if (!packageValue || packageValue.includes('----') || packageValue === 'undefined'){
     alert('Please select a valid package');
     runButton.disabled = false;
     stopButton.disabled = true;
@@ -423,8 +539,16 @@ function runFrida() {
 }
 function appendContent(content) {
   const outputContainer = document.getElementById("outputContainer");
-  outputContainer.innerHTML += `<span class="text-success">~</span> ${content} </br>`;
-  outputContainer.scrollTop = outputContainer.scrollHeight;
+  const line = document.createElement("div");
+  line.className = "obs-fsr-line";
+  line.innerHTML = `<span class="text-success">~</span> ${content}`;
+  outputContainer.appendChild(line);
+  if (activeConsoleTab !== 'fsr') {
+    unreadCounts.fsr += 1;
+    updateConsoleBadge('fsr');
+  }
+  applyConsoleFilter();
+  if (autoScrollConsole) outputContainer.scrollTop = outputContainer.scrollHeight;
 }
 document.addEventListener("DOMContentLoaded", function () {
   const mainInput = document.getElementById("codeshareSearchInput");
@@ -459,6 +583,7 @@ document.addEventListener("DOMContentLoaded", function () {
           li.innerHTML = `<h5>${item.title}</h5><a href="${item.source}" target="_blank" class="text-decoration-none d-block small text-muted">${item.source}</a><p>${item.preview}</p>`;
           li.onclick = () => {
             setScriptContent(item.script);
+            switchWorkbenchTab('editor');
             bsModal.hide();
             setTimeout(() => {
               document.querySelectorAll(".modal-backdrop").forEach(el => el.remove());
@@ -734,6 +859,7 @@ function loadConnectedDevices(silent = false) {
       data.devices.forEach(device => {
         if (device.type === 'Android') {
           const deviceName = device.model || 'Android Device';
+          html += `<div class="mb-2">`;
           html += `<p class="mb-1"><i class="bi bi-android text-success"></i> <strong>${deviceName}</strong></p>`;
           html += `<p class="mb-1 small text-muted">Serial: ${device.serial_number || device.device_id || 'N/A'}</p>`;
           if (device.android_version && device.android_version !== 'N/A') {
@@ -743,7 +869,8 @@ function loadConnectedDevices(silent = false) {
           html += `</div>`;
         } else if (device.type === 'iOS') {
           const deviceName = device.model || 'iOS Device';
-          html += `<p class="mb-1"><i class="bi bi-apple text-dark"></i> <strong>${deviceName}</strong></p>`;
+          html += `<div class="mb-2">`;
+          html += `<p class="mb-1"><i class="bi bi-apple"></i> <strong>${deviceName}</strong></p>`;
           html += `<p class="mb-1 small text-muted">UDID: ${device.udid || 'N/A'}</p>`;
           html += `<span class="badge bg-success"><i class="bi bi-check-circle"></i> Connected</span>`;
           html += `</div>`;
@@ -924,13 +1051,11 @@ function triggerMCPAnalysis() {
 
 function toggleAutoGenerateInput() {
   const selectedScript = document.getElementById('selectedScript');
-  const autoGenerateDiv = document.getElementById('autoGenerateDiv');
-  
-  if (selectedScript.value === 'auto_generate') {
-    autoGenerateDiv.style.display = 'block';
+  if (selectedScript && selectedScript.value === 'auto_generate') {
+    switchWorkbenchTab('ai');
     triggerMCPAnalysis();
   } else {
-    autoGenerateDiv.style.display = 'none';
+    switchWorkbenchTab('editor');
   }
 }
 
@@ -965,6 +1090,7 @@ function generateFridaScript() {
     
     if (data.success) {
       setScriptContent(data.script);
+      switchWorkbenchTab('editor');
       appendContent('✨ AI Script Generation Successful!');
     } else {
       setScriptContent('// Error generating script\n// ' + (data.error || 'Unknown error occurred') + '\n\n' + (data.script || ''));
@@ -984,3 +1110,104 @@ function generateFridaScript() {
     generateButton.innerHTML = '<i class="bi bi-cpu"></i> Generate Script';
   });
 }
+
+// Workbench Tabs, Console Controls, and Resizable Split Pane
+document.addEventListener('DOMContentLoaded', function () {
+  document.querySelectorAll('[data-workbench-tab]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      switchWorkbenchTab(btn.getAttribute('data-workbench-tab'));
+    });
+  });
+
+  document.querySelectorAll('[data-console-tab]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      switchConsoleTab(btn.getAttribute('data-console-tab'));
+    });
+  });
+
+  var filterInput = document.getElementById('consoleFilterInput');
+  if (filterInput) {
+    filterInput.addEventListener('input', applyConsoleFilter);
+  }
+
+  var followBtn = document.getElementById('consoleAutoScrollBtn');
+  if (followBtn) {
+    followBtn.addEventListener('click', function () {
+      autoScrollConsole = !autoScrollConsole;
+      followBtn.classList.toggle('is-active', autoScrollConsole);
+      if (autoScrollConsole) scrollActiveConsole();
+    });
+  }
+
+  var copyBtn = document.getElementById('consoleCopyBtn');
+  if (copyBtn) {
+    copyBtn.addEventListener('click', function () {
+      var target = activeConsoleTab === 'frida'
+        ? document.getElementById('clearOutput')
+        : document.getElementById('outputContainer');
+      if (!target) return;
+      var text = target.innerText || '';
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(function () {
+          copyBtn.innerHTML = '<i class="bi bi-check2"></i>';
+          setTimeout(function () { copyBtn.innerHTML = '<i class="bi bi-clipboard"></i>'; }, 1200);
+        });
+      }
+    });
+  }
+
+  var clearBtn = document.getElementById('consoleClearBtn');
+  if (clearBtn) {
+    clearBtn.addEventListener('click', function () {
+      if (activeConsoleTab === 'frida') {
+        var outFrida = document.getElementById('outputFrida');
+        var outList = document.getElementById('output-list');
+        if (outFrida) outFrida.innerHTML = '';
+        if (outList) outList.innerHTML = '';
+      } else {
+        clearFSRLogs();
+      }
+    });
+  }
+
+  // Resizable Split Pane (desktop)
+  var split = document.getElementById('obsSplit');
+  var leftPane = document.getElementById('obsLeftPane');
+  var rightPane = document.getElementById('obsRightPane');
+  var splitter = document.getElementById('obsSplitter');
+
+  if (split && leftPane && rightPane && splitter) {
+    var savedRatio = parseFloat(localStorage.getItem('fsr.splitRatio') || '');
+    if (!isNaN(savedRatio) && savedRatio >= 28 && savedRatio <= 75) {
+      leftPane.style.flex = '1 1 ' + savedRatio + '%';
+      rightPane.style.flex = '1 1 ' + (100 - savedRatio) + '%';
+    }
+
+    var dragging = false;
+    splitter.addEventListener('mousedown', function (e) {
+      if (window.innerWidth < 992) return;
+      dragging = true;
+      splitter.classList.add('is-dragging');
+      document.body.style.userSelect = 'none';
+      e.preventDefault();
+    });
+
+    document.addEventListener('mousemove', function (e) {
+      if (!dragging) return;
+      var rect = split.getBoundingClientRect();
+      var pct = ((e.clientX - rect.left) / rect.width) * 100;
+      pct = Math.max(28, Math.min(75, pct));
+      leftPane.style.flex = '1 1 ' + pct.toFixed(1) + '%';
+      rightPane.style.flex = '1 1 ' + (100 - pct).toFixed(1) + '%';
+      localStorage.setItem('fsr.splitRatio', pct.toFixed(1));
+      if (window.monacoEditor) window.monacoEditor.layout();
+    });
+
+    document.addEventListener('mouseup', function () {
+      if (!dragging) return;
+      dragging = false;
+      splitter.classList.remove('is-dragging');
+      document.body.style.userSelect = '';
+    });
+  }
+});

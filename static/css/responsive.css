@@ -1,3 +1,4 @@
+/* Responsive Shell & Resizable Desktop Workbench */
 @media (min-width: 992px) {
   .obs-nav {
     position: fixed;
@@ -5,88 +6,108 @@
     width: var(--obs-rail);
     overflow-y: auto;
     border-right: 1px solid var(--obs-edge);
+    border-bottom: 0;
     align-items: flex-start;
-    padding-top: 1.3rem;
+    padding: .9rem 0 .85rem;
   }
-  .obs-nav > .container-fluid, .obs-nav .navbar-nav {
+  .obs-nav > .container-fluid {
+    flex-direction: column;
+    align-items: stretch;
+    min-height: 100%;
+    padding: 0 .75rem !important;
+  }
+  .obs-nav .navbar-collapse {
+    display: flex !important;
+    flex-direction: column;
+    flex: 1 1 auto;
+    align-items: stretch;
+  }
+  .obs-nav .navbar-nav {
     flex-direction: column;
     align-items: stretch;
   }
-  .obs-page { margin-left: var(--obs-rail); padding: 1.5rem; }
+  .obs-topbar {
+    margin-left: var(--obs-rail);
+  }
+  .obs-page {
+    margin-left: var(--obs-rail);
+    padding: 1.15rem 1.25rem;
+  }
+
+  /* Viewport-fit IDE Workbench on Home */
+  .obs-page:has(> .obs-home) {
+    padding: 10px 12px;
+  }
+  .obs-home {
+    height: calc(100dvh - var(--obs-topbar-h) - 20px);
+    display: flex;
+    flex-direction: column;
+  }
+  .obs-workbench {
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+  .obs-split {
+    flex-direction: row;
+    gap: 0;
+  }
+  .obs-editor-pane {
+    flex: 1 1 58%;
+    min-width: 340px;
+  }
+  .obs-console-pane {
+    flex: 1 1 42%;
+    min-width: 280px;
+  }
+  .obs-splitter {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 10px;
+    flex: none;
+    cursor: col-resize;
+    position: relative;
+  }
+  .obs-splitter::after {
+    content: "";
+    width: 3px;
+    height: 36px;
+    border-radius: 999px;
+    background: var(--obs-edge-strong);
+    transition: background .15s ease, height .15s ease;
+  }
+  .obs-splitter:hover::after,
+  .obs-splitter.is-dragging::after {
+    background: var(--obs-purple);
+    height: 56px;
+  }
+  .obs-editor-panel #monacoEditorContainer {
+    min-height: 0;
+  }
+  .obs-console-body {
+    min-height: 0;
+  }
 }
+
+@media (max-width: 991.98px) {
+  .obs-rail-footer { margin-top: .75rem; }
+  .obs-topbar { padding: 0 .75rem; }
+  .obs-status-pill { max-width: 175px; }
+}
+
 @media (max-width: 600px) {
   .obs-page .card-body { padding: .85rem; }
-  .obs-page .btn-group { flex-wrap:wrap; }
-  .obs-page .card-header { flex-wrap:wrap; gap:.6rem; }
+  .obs-page .btn-group { flex-wrap: wrap; }
+  .obs-page .card-header { flex-wrap: wrap; gap: .6rem; }
 }
 
 @media (max-width: 575px) {
-  .obs-page { padding:.8rem; }
-  .obs-nav .navbar-brand { font-size:.92rem; }
-  .connection-view { padding-top:4vh; }
-  .connection-view .usb-status-header { padding:.8rem; gap:.5rem; }
-  .connection-view .usb-status-content { padding:1rem; }
-  .connection-view .no-device-message p:first-of-type { font-size:1.1rem; }
-  .obs-page .btn, .obs-page .form-control, .obs-page .form-select { min-height:40px; }
-}
-
-.obs-device summary { color:var(--obs-purple); font-weight:600; margin-bottom:.6rem; }
-.obs-home .obs-editor > br { display:none; }
-.obs-home .obs-editor > .row { margin-bottom:.6rem; }
-.obs-home .terminal-fsr { display:flex; flex-direction:column; }
-.obs-home .terminal-fsr .cli { flex:1 1 auto; height:auto !important; min-height:0; }
-.obs-home .cli > :is(.cli-content,.cli-content-terminal) {
-  height:100%; max-height:none; overflow:auto; overflow-wrap:anywhere;
-}
-.obs-home :is(.head-terminal,.terminal-footer) { flex:none; }
-@media (min-width: 992px) {
-  .obs-page:has(> .obs-home) { padding:12px; }
-  .obs-home {
-    height:calc(100vh - 24px);
-    height:calc(100dvh - 24px);
-    display:grid;
-    grid-template-rows:minmax(0,1fr) auto;
-  }
-  .obs-home > .row {
-    display:grid;
-    grid-template-columns:minmax(0, 3fr) minmax(310px, 2fr);
-    gap:12px;
-    --bs-gutter-x:0;
-    --bs-gutter-y:0;
-    min-height:0;
-    grid-template-rows:minmax(0,1fr);
-  }
-  .obs-home > .row > .col-lg-6 { min-height:0; }
-  .obs-home .runner-panel { height:100%; }
-  .obs-home .runner-panel > .card-body { overflow:auto; padding:12px; }
-  .obs-home .runner-panel > .card-header { padding:.6rem .85rem; }
-  .obs-home .obs-editor > .mb-3 { margin-bottom:.55rem !important; }
-  .obs-editor .form-label { margin-bottom:3px; }
-  .obs-editor :is(.form-select,.form-control) { font-size:.875rem; padding-block:.25rem; }
-  .obs-home #monacoEditorContainer { height:clamp(135px,calc(100dvh - 565px),420px) !important; }
-  .obs-home > .row > .col-lg-6:last-child {
-    display:grid;
-    grid-template-rows:minmax(0,2fr) minmax(0,3fr);
-    gap:12px;
-  }
-  .obs-home .terminal-fsr { height:auto !important; min-height:0; margin:0 !important; overflow:auto; }
-  .obs-home .terminal-footer { border-top:1px solid var(--obs-edge); }
-  .obs-home .dashboard-footer { margin:0 !important; padding-top:4px; }
-}
-
-@media (min-width:992px) {
-  .obs-editor {
-    display:grid;
-    grid-template-columns:repeat(2,minmax(0,1fr));
-    column-gap:12px;
-  }
-  .obs-editor > * { grid-column:1/-1; min-width:0; }
-  .obs-editor > :first-child { grid-area:1/1; }
-  .obs-editor > .mb-3:has(#codeshareResultsModal) { grid-area:1/2; }
-  .obs-editor .row.g-3 { --bs-gutter-y:.4rem; }
-  .obs-editor .mt-2 .btn { font-size:.78rem; padding:.23rem .4rem; margin-left:0 !important; }
-  .obs-editor > .d-flex { flex-wrap:wrap; gap:4px; }
-}
-@media (min-width:992px) and (max-width:1199px) {
-  .obs-home #monacoEditorContainer { height:clamp(120px,calc(100dvh - 625px),350px) !important; }
+  .obs-page { padding: .75rem; }
+  .obs-nav .navbar-brand { font-size: .92rem; }
+  .connection-view { padding-top: 4vh; }
+  .connection-view .usb-status-header { padding: .8rem; gap: .5rem; }
+  .connection-view .usb-status-content { padding: 1rem; }
+  .connection-view .no-device-message p:first-of-type { font-size: 1.1rem; }
+  .obs-page .btn, .obs-page .form-control, .obs-page .form-select { min-height: 38px; }
+  .obs-toolbar-actions { width: 100%; justify-content: flex-end; }
 }

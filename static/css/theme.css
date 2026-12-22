@@ -1,39 +1,59 @@
-/* Obsidian application shell */
+/* Obsidian Workbench Design Tokens */
 :root {
-  --obs-bg: #111017;
-  --obs-panel: #1b1925;
-  --obs-edge: #393548;
-  --obs-text: #eeeaf7;
-  --obs-purple: #bd94ff;
-  --obs-rail: 230px;
+  --obs-bg: #0e0d14;
+  --obs-panel: #16141f;
+  --obs-surface: #1e1b2a;
+  --obs-surface-hover: #272336;
+  --obs-edge: rgba(255, 255, 255, 0.085);
+  --obs-edge-strong: rgba(255, 255, 255, 0.16);
+  --obs-text: #efecf8;
+  --obs-muted: #9e96b5;
+  --obs-purple: #b88cff;
+  --obs-purple-soft: rgba(184, 140, 255, 0.14);
+  --obs-purple-hover: #cfaeff;
+  --obs-green: #50d5a6;
+  --obs-red: #ff727f;
+  --obs-amber: #ffc864;
+  --obs-rail: 224px;
+  --obs-topbar-h: 44px;
+  --obs-radius: 8px;
 }
-body {
-  background: var(--obs-bg);
 
-  animation: none;
-  font: 14px/1.5 system-ui, sans-serif;
-}
-/* Shared Bootstrap palette */
+html { color-scheme: dark; }
+
 body {
+  margin: 0;
+  background: var(--obs-bg);
   color: var(--obs-text);
   color-scheme: dark;
+  animation: none;
+  font: 13.5px/1.5 -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  scrollbar-color: #3f3852 var(--obs-bg);
   --bs-body-color: var(--obs-text);
+  --bs-body-color-rgb: 239, 236, 248;
   --bs-body-bg: var(--obs-bg);
   --bs-border-color: var(--obs-edge);
-  --bs-secondary-color: #b3adc5;
-  --bs-tertiary-bg: #282436;
-}
-html { color-scheme: dark; }
-body {
-  --bs-secondary-bg: #292536;
+  --bs-secondary-color: var(--obs-muted);
+  --bs-secondary-bg: var(--obs-surface);
+  --bs-tertiary-bg: var(--obs-surface);
   --bs-emphasis-color: #faf8ff;
-  --bs-link-color-rgb: 195,163,255;
-  --bs-link-hover-color-rgb: 226,207,255;
-  --bs-primary-rgb: 189,148,255;
-  --bs-body-color-rgb: 238,234,247;
-  --bs-secondary-color: #bcb5ce;
+  --bs-link-color-rgb: 195, 163, 255;
+  --bs-link-hover-color-rgb: 226, 207, 255;
+  --bs-primary-rgb: 184, 140, 255;
   --bs-heading-color: var(--obs-text);
 }
-body { margin:0; scrollbar-color:#564967 var(--obs-bg); }
-pre, code, .terminal-fsr { font-family:ui-monospace, "SFMono-Regular", Consolas, monospace; }
-pre, .wraptext { white-space:pre-wrap; overflow-wrap:anywhere; }
+
+pre, code, .terminal-fsr, kbd {
+  font-family: ui-monospace, "JetBrains Mono", "SFMono-Regular", Menlo, Consolas, monospace;
+}
+
+pre, .wraptext {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: #352f47; border-radius: 999px; }
+::-webkit-scrollbar-thumb:hover { background: #4c4366; }

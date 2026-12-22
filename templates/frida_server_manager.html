@@ -14,14 +14,14 @@
   <div class="row g-3">
     <div class="col-lg-6">
       <div class="card shadow-sm h-100">
-        <div class="card-header bg-primary text-white d-flex justify-content-between align-items-center">
+        <div class="card-header d-flex justify-content-between align-items-center">
           <h2 class="h5 mb-0"><i class="bi bi-phone"></i> Connected Devices</h2>
           <div>
-            <a class="btn btn-sm btn-outline-light" href="/">Back to Home</a>
+            <a class="btn btn-sm btn-outline-secondary" href="/">Script Runner</a>
           </div>
         </div>
-        <div class="card-body bg-white">
-          <div class="mb-3 p-2 border rounded bg-light">
+        <div class="card-body">
+          <div class="mb-3 p-2 border rounded">
             <h3 class="h6 mb-2"><i class="bi bi-cpu"></i> Local Frida Client</h3>
             <div id="localFridaInfo" class="small text-muted">
               Loading local Frida info...
@@ -36,11 +36,11 @@
 
     <div class="col-lg-6">
       <div class="card shadow-sm h-100">
-        <div class="card-header bg-primary text-white d-flex justify-content-between align-items-center">
+        <div class="card-header d-flex justify-content-between align-items-center">
           <h2 class="h5 mb-0"><i class="bi bi-github"></i> Frida Releases</h2>
-          <button class="btn btn-sm btn-outline-light" id="refreshReleasesBtn">Refresh</button>
+          <button class="btn btn-sm btn-outline-secondary" id="refreshReleasesBtn">Refresh</button>
         </div>
-        <div class="card-body bg-white">
+        <div class="card-body">
           <div class="mb-3">
             <label class="form-label" for="releaseSelect">Choose Frida Version</label>
             <select id="releaseSelect" class="form-select">
