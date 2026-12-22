@@ -130,6 +130,17 @@ if (typeof require !== 'undefined') {
       window.monacoEditor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, function () {
         if (runButton && !runButton.disabled) runButton.click();
       });
+      var pendingScript = localStorage.getItem('fsr.pendingScript');
+      if (pendingScript) {
+        localStorage.removeItem('fsr.pendingScript');
+        setScriptContent(pendingScript);
+        var customCb = document.getElementById('customScriptCheckbox');
+        if (customCb) {
+          customCb.checked = true;
+          customCb.value = '1';
+        }
+        appendContent('Loaded script from LLM Studio / Pentest Agent into editor.');
+      }
     }
   });
 }

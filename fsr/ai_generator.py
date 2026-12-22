@@ -5,6 +5,7 @@ import re
 import requests
 from flask import jsonify, request
 
+from fsr.llm_client import is_llm_configured, llm_chat, load_llm_config
 from fsr.state import (
     CODEX_BRIDGE_URL,
     TEMP_SCRIPT_PATH,
@@ -92,14 +93,33 @@ def read_temp_generated_script() -> str:
     return ''
 
 def generate_frida_script_from_prompt(prompt):
-    """Generate Frida script using Codex bridge with Ghidra MCP integration"""
+    """Generate Frida script using configured LLM provider, Codex bridge, or fallback templates."""
 
     try:
+        llm_cfg = load_llm_config()
+        active_provider = llm_cfg.get("active_provider", "codex_bridge")
+        if active_provider != "codex_bridge" and is_llm_configured():
+            log_to_fsr_logs(f"[LLM] Generating Frida script via {active_provider}...")
+            llm_resp = llm_chat(
+                messages=[{"role": "user", "content": prompt}],
+                system_prompt=(
+                    "You are an expert mobile security researcher and Frida specialist. "
+                    "Return a single production-ready Frida JavaScript script inside a fenced ```javascript code block. "
+                    "Include defensive null checks and clear console.log output."
+                ),
+            )
+            if llm_resp.get("success"):
+                cleaned = clean_codex_output(llm_resp.get("content", ""))
+                if cleaned:
+                    write_temp_generated_script(cleaned)
+                    return {"success": True, "script": cleaned, "error": ""}
+            log_to_fsr_logs(f"[LLM] Direct provider failed ({llm_resp.get('error', 'unknown')}), checking Codex bridge...")
+
         if not is_codex_bridge_available():
-            log_to_fsr_logs("[WARNING] Codex bridge not available, using fallback templates")
+            log_to_fsr_logs("[WARNING] Neither configured LLM nor Codex bridge is available, using fallback templates")
             fallback_script = generate_fallback_script(prompt)
             write_temp_generated_script(fallback_script)
-            return {"success": False, "script": fallback_script, "error": "Codex bridge unavailable"}
+            return {"success": False, "script": fallback_script, "error": "LLM / Codex bridge unavailable"}
 
         log_to_fsr_logs("[DEBUG] Calling Codex bridge for script generation...")
 

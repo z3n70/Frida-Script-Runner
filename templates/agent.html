@@ -1,0 +1,148 @@
+{% extends "base.html" %}
+
+{% block title %}
+    <title>Frida Script Runner | Pentest Agent</title>
+{% endblock %}
+
+{% block body %}
+<div class="container1 obs-ai-page">
+  <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+    <div>
+      <h2 class="h5 fw-semibold mb-0"><i class="bi bi-robot text-primary me-2"></i>Pentest Agent</h2>
+      <small class="text-muted">Autonomous multi-step Frida &amp; ADB agent with built-in pentest presets and real tool-calling.</small>
+    </div>
+    <div class="d-flex gap-2">
+      <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-toggle="modal" data-bs-target="#newPresetModal">
+        <i class="bi bi-plus-lg me-1"></i> New Preset
+      </button>
+      <a href="{{ url_for('llm_page') }}" class="btn btn-sm btn-outline-primary">
+        <i class="bi bi-cpu me-1"></i> LLM Settings
+      </a>
+    </div>
+  </div>
+
+  <div class="row g-3">
+    <!-- Left: Presets + Mission Form -->
+    <div class="col-lg-5">
+      <div class="card mb-3">
+        <div class="card-header d-flex justify-content-between align-items-center">
+          <h3 class="h6 mb-0"><i class="bi bi-collection me-1"></i> Agent Presets</h3>
+          <span class="small text-muted" id="agentPresetCount"></span>
+        </div>
+        <div class="card-body p-2">
+          <div class="obs-preset-grid" id="agentPresetGrid">
+            <div class="text-muted small p-2">Loading presets...</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h3 class="h6 mb-0"><i class="bi bi-play-circle me-1"></i> Mission Control</h3>
+        </div>
+        <div class="card-body d-flex flex-column gap-3">
+          <div>
+            <label for="agentPackageInput" class="form-label">Target Package (optional)</label>
+            <div class="input-group input-group-sm">
+              <input type="text" id="agentPackageInput" class="form-control" list="agentPackageList" placeholder="com.example.app">
+              <datalist id="agentPackageList"></datalist>
+              <button type="button" class="btn btn-outline-secondary" id="agentLoadPkgsBtn" title="Load installed packages">
+                <i class="bi bi-arrow-clockwise"></i>
+              </button>
+            </div>
+          </div>
+
+          <div>
+            <label for="agentGoalInput" class="form-label">Objective / Prompt</label>
+            <textarea id="agentGoalInput" class="form-control" rows="4"
+                      placeholder="e.g. Inspect connected device, generate an SSL pinning bypass script for OkHttp3 &amp; TrustManager, save it, and test it on the target package."></textarea>
+          </div>
+
+          <div class="row g-2 align-items-end">
+            <div class="col-6">
+              <label for="agentMaxSteps" class="form-label">Max Steps</label>
+              <input type="number" id="agentMaxSteps" class="form-control form-control-sm" min="1" max="12" value="6">
+            </div>
+            <div class="col-6 d-flex gap-2 justify-content-end">
+              <button type="button" class="btn btn-primary btn-sm" id="agentRunBtn">
+                <i class="bi bi-play-fill"></i> Run Agent
+              </button>
+              <button type="button" class="btn btn-outline-danger btn-sm" id="agentStopBtn" disabled>
+                <i class="bi bi-stop-fill"></i> Stop
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Right: Live Agent Timeline -->
+    <div class="col-lg-7">
+      <div class="card obs-chat-card h-100">
+        <div class="card-header d-flex justify-content-between align-items-center">
+          <h3 class="h6 mb-0"><i class="bi bi-activity me-1"></i> Execution Timeline</h3>
+          <div class="d-flex align-items-center gap-2">
+            <span class="badge bg-secondary" id="agentStatusBadge">Idle</span>
+            <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2" id="agentClearBtn">
+              <i class="bi bi-trash"></i>
+            </button>
+          </div>
+        </div>
+        <div class="obs-chat-stream" id="agentTimeline">
+          <div class="obs-chat-empty">
+            <i class="bi bi-robot"></i>
+            <p class="mb-1 fw-semibold">Select a preset and launch an autonomous pentest run</p>
+            <small class="text-muted">The agent can inspect devices, check Frida server, read/save scripts, run Frida, and read console errors.</small>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- New Custom Preset Modal -->
+<div class="modal fade" id="newPresetModal" tabindex="-1" aria-labelledby="newPresetLabel" aria-hidden="true">
+  <div class="modal-dialog modal-lg">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title" id="newPresetLabel"><i class="bi bi-plus-circle me-2"></i>Create Custom Agent Preset</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body d-flex flex-column gap-3">
+        <div class="row g-2">
+          <div class="col-md-6">
+            <label for="presetNameInput" class="form-label">Preset Name</label>
+            <input type="text" id="presetNameInput" class="form-control" placeholder="e.g. Flutter SSL Hunter">
+          </div>
+          <div class="col-md-3">
+            <label for="presetBadgeInput" class="form-label">Badge</label>
+            <input type="text" id="presetBadgeInput" class="form-control" placeholder="Custom" value="Custom">
+          </div>
+          <div class="col-md-3">
+            <label for="presetStepsInput" class="form-label">Max Steps</label>
+            <input type="number" id="presetStepsInput" class="form-control" min="1" max="12" value="6">
+          </div>
+        </div>
+        <div>
+          <label for="presetDescInput" class="form-label">Short Description</label>
+          <input type="text" id="presetDescInput" class="form-control" placeholder="What this agent specializes in...">
+        </div>
+        <div>
+          <label for="presetPromptInput" class="form-label">System Prompt</label>
+          <textarea id="presetPromptInput" class="form-control" rows="4" placeholder="You are an autonomous Frida specialist for..."></textarea>
+        </div>
+        <div>
+          <label class="form-label d-block">Allowed Tools</label>
+          <div class="d-flex flex-wrap gap-2" id="presetToolsChecklist"></div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline-secondary btn-sm" data-bs-dismiss="modal">Cancel</button>
+        <button type="button" class="btn btn-primary btn-sm" id="savePresetBtn">Save Preset</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="{{ url_for('static', filename='js/agent.js', v=css_version) }}"></script>
+{% endblock %}

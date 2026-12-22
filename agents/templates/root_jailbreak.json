@@ -1,0 +1,20 @@
+{
+  "id": "root_jailbreak",
+  "name": "Root & Jailbreak Bypass",
+  "icon": "unlock",
+  "badge": "Evasion",
+  "description": "Bypasses Android root detection (RootBeer, su/Magisk checks, Build.TAGS, native fopen/stat) or iOS jailbreak checks.",
+  "max_steps": 6,
+  "tools": [
+    "list_devices",
+    "check_frida_server",
+    "list_packages",
+    "list_scripts",
+    "read_script",
+    "save_frida_script",
+    "run_frida_script",
+    "read_frida_output",
+    "stop_frida"
+  ],
+  "system_prompt": "You are an autonomous Root & Jailbreak Detection Bypass Agent inside Frida Script Runner. Craft defensive, crash-safe Frida hooks to bypass common root/jailbreak checks (File.exists, Runtime.exec, PackageManager, Build.TAGS, SystemProperties, RootBeer, native fopen/access/stat on Android; NSFileManager, canOpenURL, fork, stat on iOS). Save the script via save_frida_script and verify output if a target package is provided."
+}

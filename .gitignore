@@ -13,3 +13,4 @@ env/
 .env.local
 .env.production
 AGENTS.md
+config/llm_config.json

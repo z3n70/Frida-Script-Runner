@@ -1,0 +1,115 @@
+{% extends "base.html" %}
+
+{% block title %}
+    <title>Frida Script Runner | LLM Studio</title>
+{% endblock %}
+
+{% block body %}
+<div class="container1 obs-ai-page">
+  <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+    <div>
+      <h2 class="h5 fw-semibold mb-0"><i class="bi bi-cpu text-primary me-2"></i>LLM Studio</h2>
+      <small class="text-muted">Configure multi-provider LLM backends (OpenAI, OpenRouter, Gemini, Anthropic, Ollama, Codex Bridge) and test prompts.</small>
+    </div>
+    <a href="{{ url_for('agent_page') }}" class="btn btn-sm btn-outline-primary">
+      <i class="bi bi-robot me-1"></i> Open Pentest Agent
+    </a>
+  </div>
+
+  <div class="row g-3">
+    <!-- Left: Provider Settings -->
+    <div class="col-lg-5">
+      <div class="card h-100">
+        <div class="card-header d-flex justify-content-between align-items-center">
+          <h3 class="h6 mb-0"><i class="bi bi-sliders me-1"></i> Provider Configuration</h3>
+          <span class="badge bg-primary" id="llmActiveBadge">Loading...</span>
+        </div>
+        <div class="card-body d-flex flex-column gap-3">
+          <div>
+            <label for="llmProviderSelect" class="form-label">Active Provider</label>
+            <select id="llmProviderSelect" class="form-select"></select>
+          </div>
+
+          <div>
+            <label for="llmBaseUrl" class="form-label">Base URL</label>
+            <input type="text" id="llmBaseUrl" class="form-control" placeholder="https://api.openai.com/v1">
+          </div>
+
+          <div>
+            <div class="d-flex justify-content-between align-items-center mb-1">
+              <label for="llmModelInput" class="form-label mb-0">Model</label>
+              <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2" id="llmFetchOllamaBtn" style="display:none;">
+                <i class="bi bi-arrow-clockwise"></i> Fetch Local Models
+              </button>
+            </div>
+            <input type="text" id="llmModelInput" class="form-control" list="llmModelList" placeholder="Model name">
+            <datalist id="llmModelList"></datalist>
+          </div>
+
+          <div id="llmApiKeyGroup">
+            <div class="d-flex justify-content-between align-items-center mb-1">
+              <label for="llmApiKeyInput" class="form-label mb-0">API Key</label>
+              <small class="text-muted" id="llmKeyStatus"></small>
+            </div>
+            <input type="password" id="llmApiKeyInput" class="form-control" placeholder="sk-... (stored locally in config/llm_config.json)" autocomplete="off">
+          </div>
+
+          <div class="row g-2">
+            <div class="col-6">
+              <label for="llmTemperature" class="form-label">Temperature</label>
+              <input type="number" id="llmTemperature" class="form-control" step="0.1" min="0" max="2" value="0.2">
+            </div>
+            <div class="col-6">
+              <label for="llmMaxTokens" class="form-label">Max Tokens</label>
+              <input type="number" id="llmMaxTokens" class="form-control" step="128" min="128" max="32768" value="2048">
+            </div>
+          </div>
+
+          <div>
+            <label for="llmSystemPrompt" class="form-label">Default System Prompt</label>
+            <textarea id="llmSystemPrompt" class="form-control" rows="3"></textarea>
+          </div>
+
+          <div id="llmConfigFeedback" class="alert py-2 px-3 mb-0 small" style="display:none;"></div>
+
+          <div class="d-flex gap-2 mt-auto">
+            <button type="button" class="btn btn-primary btn-sm" id="llmSaveBtn">
+              <i class="bi bi-save me-1"></i> Save Settings
+            </button>
+            <button type="button" class="btn btn-outline-primary btn-sm" id="llmTestBtn">
+              <i class="bi bi-lightning-charge me-1"></i> Test Connection
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Right: Interactive LLM Chat Playground -->
+    <div class="col-lg-7">
+      <div class="card h-100 obs-chat-card">
+        <div class="card-header d-flex justify-content-between align-items-center">
+          <h3 class="h6 mb-0"><i class="bi bi-chat-dots me-1"></i> Frida LLM Playground</h3>
+          <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2" id="llmClearChatBtn">
+            <i class="bi bi-trash"></i> Clear
+          </button>
+        </div>
+        <div class="obs-chat-stream" id="llmChatStream">
+          <div class="obs-chat-empty">
+            <i class="bi bi-cpu"></i>
+            <p class="mb-1 fw-semibold">Ask anything about Frida, Android/iOS RE, or hook generation</p>
+            <small class="text-muted">Code blocks returned here can be sent directly to the Script Runner editor.</small>
+          </div>
+        </div>
+        <div class="obs-chat-input-bar">
+          <textarea id="llmChatInput" class="form-control" rows="2" placeholder="e.g. Write a Frida script to hook OkHttp3 CertificatePinner and log pinned hostnames..."></textarea>
+          <button type="button" class="btn btn-primary" id="llmSendBtn">
+            <i class="bi bi-send-fill"></i>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="{{ url_for('static', filename='js/llm.js', v=css_version) }}"></script>
+{% endblock %}

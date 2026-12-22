@@ -5,6 +5,10 @@ SIDEBAR_GROUPS = (
         ("index", "code-square", "Script Runner"),
         ("frida_server_manager_page", "hdd-network", "Frida Server"),
     )),
+    ("AI & Agents", (
+        ("agent_page", "robot", "Pentest Agent"),
+        ("llm_page", "cpu", "LLM Studio"),
+    )),
     ("Applications", (
         ("features", "layer-forward", "APK/IPA Dump"),
         ("frida_gadget_injector_page", "plug", "Gadget Injector"),
