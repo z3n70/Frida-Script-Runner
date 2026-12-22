@@ -4,8 +4,12 @@
     <title>Frida Script Runner | ADB GUI</title>
 {% endblock %}
 
+{% block page_styles %}
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/adb-gui.css', v=css_version) }}">
+{% endblock %}
+
 {% block body %}
-    <link rel="stylesheet" type="text/css" href="{{ url_for('static', filename='css/adb-gui.css') }}" class="rel">
+
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
     
     <div class="adb-gui-container">

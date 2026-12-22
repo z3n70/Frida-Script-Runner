@@ -1,0 +1,42 @@
+/* Shared overview and proxy layout */
+.dashboard-container { max-width:1180px; margin:auto; color:var(--obs-text); }
+.dashboard-header { margin-bottom:1.25rem; }
+.dashboard-logo { display:none; }
+.dashboard-subtitle,.card-description,.device-details,.help-text { color:#bcb5ce; margin:0; }
+.dashboard-cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr)); gap:1rem; }
+.dashboard-card,.usb-status-container {
+  padding:1.25rem; border:1px solid var(--obs-edge); border-radius:10px;
+  background:var(--obs-panel); min-width:0; overflow-wrap:anywhere;
+}
+.dashboard-card[onclick] { cursor:pointer; }
+.dashboard-card[onclick]:hover { border-color:var(--obs-purple); background:#252033; }
+.card-icon,.device-icon,.usb-status-header i { color:var(--obs-purple); font-size:1.3rem; }
+.dashboard-card .card-title { font-size:1rem; margin:.65rem 0; }
+.usb-status-container { margin-bottom:1.25rem; }
+.usb-status-header,.usb-status-indicator,.device-selector-container,.device-select-wrapper,
+.device-item,.status-loading,.button-row,.form-row,.current-proxy {
+  display:flex; align-items:center; gap:.75rem; flex-wrap:wrap;
+}
+.usb-status-title,.device-name { font-weight:600; }
+.usb-status-indicator { margin-left:auto; }
+.status-dot { width:9px; height:9px; border-radius:50%; background:#aaa2ba; }
+.status-connected,.status-dot.connected { background:#53d7a7; }
+.status-disconnected { background:#ff859a; }
+.device-selector-container,.usb-status-content,.proxy-form,.current-proxy,.button-row,.proxy-message { margin-top:1rem; }
+.device-select-wrapper,.device-select,.device-info,.form-group { flex:1 1 165px; min-width:0; }
+.device-select,.refresh-devices-btn,.device-item,.current-proxy,.proxy-message {
+  background:var(--obs-bg); border:1px solid var(--obs-edge); border-radius:6px; padding:.65rem; color:var(--obs-text);
+}
+.device-item + .device-item { margin-top:.6rem; }
+.device-details { display:flex; flex-wrap:wrap; gap:.6rem; font-size:.85rem; }
+.device-status-badge,.proxy-message.success { color:#75e6b8; }
+.proxy-message.error { color:#ffa2b4; }
+.status-loading p,.no-device-message p { margin:0; }
+.spinner { width:1rem; height:1rem; border:2px solid var(--obs-edge); border-top-color:var(--obs-purple); border-radius:50%; }
+@media(prefers-reduced-motion:no-preference) {
+  .spinner { animation:obs-spin 1s linear infinite; }
+  @keyframes obs-spin { to { transform:rotate(360deg); } }
+}
+.single-card { max-width:800px; }
+.form-group label { margin-bottom:.4rem; }
+.dashboard-footer { font-size:.8rem; }

@@ -1,0 +1,28 @@
+.obs-nav {
+  background: var(--obs-panel);
+  border-bottom: 1px solid var(--obs-edge);
+}
+.obs-nav .navbar-brand { font-size: 1rem; margin: 0; }
+.obs-section {
+  color: #aba3bf;
+  text-transform: uppercase;
+  letter-spacing: .1em;
+  font: 600 .7rem system-ui;
+  margin: 1.5rem .6rem .5rem;
+}
+.obs-nav .nav-link {
+  color: #ded9ed;
+  padding: .72rem;
+  border-radius: 6px;
+  margin-bottom: 3px;
+}
+.obs-nav .nav-link i { color: var(--obs-purple); margin-right: .65rem; }
+.obs-nav .nav-link:hover, .obs-nav .nav-link.active { background: #403254; color: white; }
+.obs-nav a:focus-visible { outline: 2px solid var(--obs-purple); }
+.obs-nav .navbar-nav .dropdown-menu { position: static; }
+.obs-page { padding: 1rem; min-width: 0; }
+.obs-page .container1 { width: 100%; }
+.obs-page .logo { display: block; margin: 0 0 1.4rem; }
+.obs-page .obs-home > .logo, .obs-page .size-logo, .obs-page > br:first-child { display: none; }
+.obs-page .logo :is(h2,p) { text-align:left !important; }
+.obs-page .logo h2, .dashboard-title { font: 600 1.45rem/1.3 system-ui; }

@@ -1,0 +1,80 @@
+/* Logs and shared form controls */
+.terminal-fsr { background:var(--obs-bg); border:1px solid var(--obs-edge); border-radius:10px; height:40vh; }
+.head-terminal { background:var(--obs-panel); border-radius:10px 10px 0 0; padding:.5rem .75rem; }
+.align-terminal, .title-fsr { display:flex; align-items:center; gap:.45rem; }
+.title-fsr { font-weight:600; }
+.circle-red, .circle-yellow, .circle-green { width:11px; height:11px; border-radius:50%; }
+.circle-red { background:#ff727f; }
+.circle-yellow { background:#ffc864; }
+.circle-green { background:#50d5a6; }
+.cli { padding:.5rem .75rem; }
+.cli-content, .cli-content-terminal { width:100%; max-height:33vh; overflow:auto; }
+.credit { text-decoration:none; }
+.form-label { font-weight:600; }
+.obs-home > .logo { display: none; }
+.obs-page .bg-white, .obs-page .bg-light, .obs-page .bg-primary,
+.obs-home .head-terminal, .obs-page .card, .obs-page .modal-content {
+  background: var(--obs-panel) !important;
+}
+.obs-page .text-dark, .obs-page .form-label, .obs-home .title-fsr {
+  color: var(--obs-text) !important;
+}
+.obs-page .btn-primary { background: var(--obs-purple); color: #15121e; border-color: transparent; }
+.obs-page .btn-primary:hover { background: #d7baff; }
+.obs-page .btn-outline-primary { --bs-btn-color: var(--obs-purple); --bs-btn-border-color: #8966bd; }
+.obs-home .card-body > .border { border: 0 !important; padding: 0 !important; }
+.obs-home > .row > .col-lg-6 { width: 100%; min-width: 0; }
+.obs-home .terminal-fsr { border: 1px solid var(--obs-edge); min-width: 0; }
+.obs-home .cli { background: #14121c; }
+.obs-home .cli-content, .obs-home .cli-content-terminal { width: 100%; max-width: 100%; }
+.obs-device { overflow-wrap: anywhere; }
+.obs-device .col-8, .obs-device .col-4 { width: 100%; }
+.obs-device .text-end { text-align: left !important; }
+.obs-page .btn-outline-secondary { --bs-btn-color: #c2bbd1; }
+.obs-page .form-select { color-scheme: dark; }
+.obs-page .form-check-input:not(:checked) { border-color: #9c94ab; }
+.obs-home #monacoEditorContainer { border-color: var(--obs-edge) !important; }
+
+.obs-page .text-white-50, .obs-page .credit { color: #bcb5ce !important; }
+.obs-page > .w-75 { width: 100% !important; }
+.obs-page .card, .obs-page .list-group-item, .obs-nav .dropdown-menu {
+  border-color: var(--obs-edge);
+  background-color: var(--obs-panel);
+  color: var(--obs-text);
+}
+.obs-page .card-header { background: #231f30 !important; border-color: var(--obs-edge); }
+.obs-page .card-header .text-primary { color: var(--obs-purple) !important; }
+.obs-page .table { --bs-table-bg: var(--obs-panel); --bs-table-color: var(--obs-text); }
+.obs-page .table-light { --bs-table-bg:#302941; --bs-table-color:var(--obs-text); }
+.obs-page .form-control:focus, .obs-page .form-select:focus {
+  border-color: var(--obs-purple); box-shadow: 0 0 0 3px #bd94ff25;
+}
+.obs-page .btn-outline-primary { --bs-btn-hover-bg:#6538aa; --bs-btn-hover-border-color:#9166d1; }
+.obs-page .form-select { background-image: var(--bs-form-select-bg-img); }
+.obs-page .alert { color: var(--obs-text); background: #272333; border-color: var(--obs-edge); border-left: 3px solid var(--obs-purple); }
+.obs-page .alert-danger { border-left-color: #ff8197; }
+.obs-page .alert-warning { border-left-color: #ffcc7d; }
+.obs-page .alert-success { border-left-color: #62d7af; }
+.obs-page .btn-close { filter: invert(1); }
+.obs-page .btn-outline-secondary { --bs-btn-color:#c6bdd9; }
+.obs-page .nav-tabs { --bs-nav-tabs-link-active-color:var(--obs-purple); }
+.obs-page .nav-pills { --bs-nav-pills-link-active-bg:#553483; }
+.obs-nav .dropdown-menu { --bs-dropdown-link-disabled-color:#b9b1ca; }
+.obs-page .badge.bg-primary { background:#51357a !important; }
+.obs-page pre { color:var(--obs-text); }
+
+.obs-page #apkFile::before { content:none; }
+.obs-page #apkFile::-webkit-file-upload-button { visibility:visible; }
+.obs-page input[type="file"]::file-selector-button {
+  color:var(--obs-text); background:#373047; border-color:var(--obs-edge);
+}
+.obs-page .btn-outline-primary, .obs-page .btn-primary {
+  --bs-btn-active-bg:#57368a;
+  --bs-btn-active-border-color:#b18bea;
+  --bs-btn-active-color:white;
+}
+.obs-page .btn-primary { border-color:transparent; }
+.obs-page .form-check-input:checked { background-color:#7548b5; border-color:#b18bea; }
+.obs-page .form-select {
+  --bs-form-select-bg-img:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23c9bfda' stroke-width='2' d='m2 5 6 6 6-6'/%3E%3C/svg%3E");
+}

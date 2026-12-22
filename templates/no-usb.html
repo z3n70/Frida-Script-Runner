@@ -4,8 +4,12 @@
     <title>Frida Script Runner | Dashboard</title>
 {% endblock %}
 
+{% block page_styles %}
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/dashboard.css', v=css_version) }}">
+{% endblock %}
+
 {% block body %}
-    <link rel="stylesheet" type="text/css" href="{{ url_for('static', filename='css/no-usb.css') }}" class="rel">
+
     <div class="dashboard-container">
         <div class="dashboard-header">
             <img src="{{ url_for('static', filename='img/FSR-logo.png') }}" alt="FSR Logo" class="dashboard-logo">

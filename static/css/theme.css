@@ -1,0 +1,39 @@
+/* Obsidian application shell */
+:root {
+  --obs-bg: #111017;
+  --obs-panel: #1b1925;
+  --obs-edge: #393548;
+  --obs-text: #eeeaf7;
+  --obs-purple: #bd94ff;
+  --obs-rail: 230px;
+}
+body {
+  background: var(--obs-bg);
+
+  animation: none;
+  font: 14px/1.5 system-ui, sans-serif;
+}
+/* Shared Bootstrap palette */
+body {
+  color: var(--obs-text);
+  color-scheme: dark;
+  --bs-body-color: var(--obs-text);
+  --bs-body-bg: var(--obs-bg);
+  --bs-border-color: var(--obs-edge);
+  --bs-secondary-color: #b3adc5;
+  --bs-tertiary-bg: #282436;
+}
+html { color-scheme: dark; }
+body {
+  --bs-secondary-bg: #292536;
+  --bs-emphasis-color: #faf8ff;
+  --bs-link-color-rgb: 195,163,255;
+  --bs-link-hover-color-rgb: 226,207,255;
+  --bs-primary-rgb: 189,148,255;
+  --bs-body-color-rgb: 238,234,247;
+  --bs-secondary-color: #bcb5ce;
+  --bs-heading-color: var(--obs-text);
+}
+body { margin:0; scrollbar-color:#564967 var(--obs-bg); }
+pre, code, .terminal-fsr { font-family:ui-monospace, "SFMono-Regular", Consolas, monospace; }
+pre, .wraptext { white-space:pre-wrap; overflow-wrap:anywhere; }
