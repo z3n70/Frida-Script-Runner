@@ -1,0 +1,100 @@
+/* Obsidian application shell */
+:root {
+  --obs-bg: #111017;
+  --obs-panel: #1b1925;
+  --obs-edge: #393548;
+  --obs-text: #eeeaf7;
+  --obs-purple: #bd94ff;
+  --obs-rail: 230px;
+}
+body {
+  background: var(--obs-bg);
+
+  animation: none;
+  font: 14px/1.5 system-ui, sans-serif;
+}
+.obs-nav {
+  background: var(--obs-panel);
+  border-bottom: 1px solid var(--obs-edge);
+}
+.obs-nav .navbar-brand { font-size: 1rem; margin: 0; }
+.obs-section {
+  color: #aba3bf;
+  text-transform: uppercase;
+  letter-spacing: .1em;
+  font: 600 .7rem system-ui;
+  margin: 1.5rem .6rem .5rem;
+}
+.obs-nav .nav-link {
+  color: #ded9ed;
+  padding: .72rem;
+  border-radius: 6px;
+  margin-bottom: 3px;
+}
+.obs-nav .nav-link i { color: var(--obs-purple); margin-right: .65rem; }
+.obs-nav .nav-link:hover, .obs-nav .nav-link.active { background: #403254; color: white; }
+.obs-nav a:focus-visible { outline: 2px solid var(--obs-purple); }
+.obs-nav .navbar-nav .dropdown-menu { position: static; }
+.obs-page { padding: 1rem; min-width: 0; }
+.obs-page .container1 { width: 100%; }
+@media (min-width: 992px) {
+  .obs-nav {
+    position: fixed;
+    inset: 0 auto 0 0;
+    width: var(--obs-rail);
+    overflow-y: auto;
+    border-right: 1px solid var(--obs-edge);
+    align-items: flex-start;
+    padding-top: 1.3rem;
+  }
+  .obs-nav > .container-fluid, .obs-nav .navbar-nav {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .obs-page { margin-left: var(--obs-rail); padding: 1.5rem; }
+}
+
+/* Limit dark Bootstrap controls to the runner. */
+.obs-home {
+  color: var(--obs-text);
+  color-scheme: dark;
+  --bs-body-color: var(--obs-text);
+  --bs-body-bg: var(--obs-bg);
+  --bs-border-color: var(--obs-edge);
+  --bs-secondary-color: #b3adc5;
+  --bs-tertiary-bg: #282436;
+}
+.obs-home > .logo { display: none; }
+.obs-home .bg-white, .obs-home .bg-light, .obs-home .bg-primary,
+.obs-home .head-terminal, .obs-home .card, .obs-home .modal-content {
+  background: var(--obs-panel) !important;
+}
+.obs-home .text-dark, .obs-home .form-label, .obs-home .title-fsr {
+  color: var(--obs-text) !important;
+}
+.obs-home .btn-primary { background: var(--obs-purple); color: #15121e; border-color: transparent; }
+.obs-home .btn-primary:hover { background: #d7baff; }
+.obs-home .btn-outline-primary { --bs-btn-color: var(--obs-purple); --bs-btn-border-color: #8966bd; }
+.obs-home .card-body > .border { border: 0 !important; padding: 0 !important; }
+.obs-home > .row > .col-lg-6 { width: 100%; min-width: 0; }
+.obs-home .terminal-fsr { border: 1px solid var(--obs-edge); min-width: 0; }
+.obs-home .cli { background: #14121c; }
+.obs-home .cli-content, .obs-home .cli-content-terminal { width: 100%; max-width: 100%; }
+.obs-device { overflow-wrap: anywhere; }
+.obs-device .col-8, .obs-device .col-4 { width: 100%; }
+.obs-device .text-end { text-align: left !important; }
+@media (min-width: 1120px) {
+  .obs-layout { display: grid; grid-template-columns: minmax(0,1fr) 280px; gap: 20px; }
+  .obs-device { grid-area: 1 / 2; border-left: 1px solid var(--obs-edge); padding-left: 18px; }
+  .obs-editor { grid-area: 1 / 1; min-width: 0; }
+  .obs-home > .row > .col-lg-6:last-child {
+    display: grid;
+    grid-template-columns: repeat(2,minmax(0,1fr));
+    gap: 1rem;
+  }
+  .obs-home .terminal-fsr { height: 340px !important; }
+}
+.obs-home .btn-outline-secondary { --bs-btn-color: #c2bbd1; }
+.obs-home .form-select { color-scheme: dark; }
+.obs-home .form-check-input:not(:checked) { border-color: #9c94ab; }
+.obs-home #monacoEditorContainer { border-color: var(--obs-edge) !important; }
