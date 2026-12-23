@@ -72,6 +72,11 @@
                     {% endfor %}
                 </ul>
                 <div class="obs-rail-footer">
+                    <a class="obs-cmd-trigger text-decoration-none mb-2" target="_blank" rel="noopener noreferrer"
+                       href="{{ url_for('static', filename='workspace.html') }}" aria-label="Open workspace in a new tab"
+                       title="Workspace · Notes and evidence">
+                        <i class="bi bi-journal-text" aria-hidden="true"></i><span>Workspace</span>
+                    </a>
                     <button type="button" class="obs-cmd-trigger" id="obsCmdTrigger" aria-label="Quick jump" title="Quick jump (Ctrl/Cmd + K)">
                         <i class="bi bi-search" aria-hidden="true"></i>
                         <span>Quick jump...</span>

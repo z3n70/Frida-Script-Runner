@@ -1,5 +1,6 @@
 """Check shared navigation without importing the application or connecting a device."""
 import ast
+from html.parser import HTMLParser
 from pathlib import Path
 import unittest
 
@@ -9,6 +10,22 @@ from fsr_navigation import SIDEBAR_GROUPS
 
 ROOT = Path(__file__).resolve().parent
 TEMPLATES = ROOT / "templates"
+
+
+class NavigationLinks(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.current = []
+        self.workspace = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag != "a":
+            return
+        link = dict(attrs)
+        if link.get("aria-current") == "page":
+            self.current.append(link.get("href"))
+        if link.get("href") == "/static/workspace.html":
+            self.workspace.append(link.get("target"))
 
 
 class LayoutTests(unittest.TestCase):
@@ -49,10 +66,12 @@ class LayoutTests(unittest.TestCase):
             with self.subTest(current=current):
                 html = layout.render(sidebar_groups=SIDEBAR_GROUPS,
                                      request={"endpoint": current},
-                                     url_for=lambda name, **kw: "/" + name)
-                self.assertEqual(html.count('aria-current="page"'), 1)
-                self.assertIn('aria-current="page" href="/' + current + '"',
-                              " ".join(html.split()))
+                                     url_for=lambda name, **kw: "/static/" + kw["filename"]
+                                     if name == "static" else "/" + name)
+                links = NavigationLinks()
+                links.feed(html)
+                self.assertEqual(links.current, ["/" + current])
+                self.assertEqual(links.workspace, ["_blank"])
 
 
 if __name__ == "__main__":

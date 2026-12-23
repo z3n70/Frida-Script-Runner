@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self'; img-src blob:; base-uri 'none'; form-action 'none'">
+<title>Workspace · FSR</title>
+<link rel="stylesheet" href="workspace.css">
+<header><strong>FSR <span>/ Workspace</span></strong><button id="health">Diagnostics</button><button id="prefs">Settings</button></header>
+<main>
+<aside><div class="line"><b>Notes</b><button id="add">+ New</button></div>
+<input type="search" id="search" placeholder="Find a note" aria-label="Find a note">
+<div id="library"></div></aside>
+<section>
+<nav id="tabs" aria-label="Open notes"></nav>
+<div class="line"><span id="status" role="status">Opening local storage…</span><button id="saveFile">Export text</button><button id="remove">Delete</button></div>
+<p id="warning" role="alert" hidden></p>
+<div id="editor" hidden>
+<input id="title" aria-label="Note title" placeholder="Untitled note" maxlength="120">
+<textarea id="body" aria-label="Note content" placeholder="Write an observation…" spellcheck="false"></textarea>
+<div class="line"><b>Evidence</b><button id="attach">+ Attach image</button></div>
+<input hidden type="file" id="file" accept="image/png,image/jpeg,image/webp">
+<div id="images"></div>
+</div>
+<footer>Stored in this browser profile only, without encryption. Avoid secrets. Export important notes and images before clearing browser data.</footer>
+</section>
+</main>
+<dialog id="settings"><h2>Workspace settings</h2>
+<label>Appearance <select id="theme"><option value="dark">Obsidian</option><option value="light">Light</option></select></label>
+<label>Text size <select id="size"><option>14</option><option>16</option><option>18</option></select></label>
+<label><input type="checkbox" id="restore"> Restore open note tabs on launch</label>
+<p>Changes apply here. Saved notes stay in the library.</p><form method="dialog"><button>Done</button></form></dialog>
+<dialog id="diagnostics"><h2>Browser diagnostics</h2><pre id="report"></pre><form method="dialog"><button>Close</button></form></dialog>
+<script src="workspace.js"></script>
+</html>
