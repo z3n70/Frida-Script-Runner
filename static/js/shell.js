@@ -141,7 +141,7 @@
     const t = theme === 'light' ? 'light' : 'dark';
     document.documentElement.setAttribute('data-theme', t);
     document.documentElement.setAttribute('data-bs-theme', t);
-    localStorage.setItem('fsr.theme', t);
+    try { localStorage.setItem('fsr.theme', t); } catch { /* Storage may be disabled. */ }
     if (themeIcon) themeIcon.className = t === 'light' ? 'bi bi-moon' : 'bi bi-sun';
     if (themeLabel) themeLabel.textContent = t === 'light' ? 'Dark' : 'Light';
     window.dispatchEvent(new CustomEvent('fsr:theme-change', { detail: { theme: t } }));
@@ -166,6 +166,39 @@
   ].filter(Boolean);
 
   let selectedIdx = 0;
+  let previousFocus;
+  const summary = document.getElementById('obsPaletteSummary');
+  const menu = list ? Array.from(list.querySelectorAll('.obs-palette-item')) : [];
+  const recentKey = 'fsr.recentPages';
+
+  // Only retain labels from the current navigation, scoped to this tab.
+  function orderRecentPages() {
+    const current = menu.find(a => a.pathname === location.pathname);
+    const others = menu.filter(a => a !== current);
+    let saved = [];
+    try {
+      const labels = JSON.parse(sessionStorage.getItem(recentKey) || '[]');
+      if (Array.isArray(labels)) saved = [...new Set(labels)];
+    } catch { /* Use the original order. */ }
+    const recent = saved.map(label => others.find(a => a.dataset.label === label))
+      .filter(Boolean).slice(0, 3);
+    if (current) {
+      try {
+        sessionStorage.setItem(recentKey, JSON.stringify(
+          [current, ...recent].map(a => a.dataset.label)
+        ));
+      } catch { /* Keep navigation usable without storage. */ }
+    }
+    for (const a of menu) {
+      const group = a.querySelector('.obs-palette-group');
+      if (group) group.textContent = recent.includes(a) ? 'Recent' : a.dataset.group;
+    }
+    for (const a of [...recent, ...menu.filter(item => !recent.includes(item))]) {
+      list.append(a.closest('li'));
+    }
+  }
+  orderRecentPages();
+  window.addEventListener('pageshow', e => { if (e.persisted) orderRecentPages(); });
 
   function visibleItems() {
     if (!list) return [];
@@ -176,24 +209,26 @@
 
   function syncSelection() {
     const items = visibleItems();
+    if (summary) summary.textContent = items.length ? '' : 'No matching pages. Try another name.';
     if (items.length === 0) return;
     selectedIdx = Math.max(0, Math.min(selectedIdx, items.length - 1));
     items.forEach((el, idx) => el.classList.toggle('is-selected', idx === selectedIdx));
+    items[selectedIdx].scrollIntoView({ block: 'nearest' });
   }
 
   function openPalette() {
     if (!backdrop || !input) return;
+    previousFocus = document.activeElement;
     backdrop.hidden = false;
     input.value = '';
     filterPalette('');
-    selectedIdx = 0;
-    syncSelection();
-    setTimeout(() => input.focus(), 10);
+    input.focus();
   }
 
   function closePalette() {
     if (!backdrop) return;
     backdrop.hidden = true;
+    if (previousFocus && previousFocus.isConnected) previousFocus.focus({ preventScroll: true });
   }
 
   function filterPalette(q) {
@@ -211,6 +246,17 @@
   triggers.forEach((btn) => btn.addEventListener('click', openPalette));
 
   if (backdrop) {
+    backdrop.addEventListener('keydown', e => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closePalette();
+      } else if (e.key === 'Tab') {
+        const targets = [input, ...visibleItems()];
+        const index = targets.indexOf(document.activeElement);
+        e.preventDefault();
+        targets[(index + (e.shiftKey ? -1 : 1) + targets.length) % targets.length].focus();
+      }
+    });
     backdrop.addEventListener('click', (e) => {
       if (e.target === backdrop) closePalette();
     });
@@ -220,10 +266,7 @@
     input.addEventListener('input', () => filterPalette(input.value));
     input.addEventListener('keydown', (e) => {
       const items = visibleItems();
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        closePalette();
-      } else if (e.key === 'ArrowDown') {
+      if (e.key === 'ArrowDown') {
         e.preventDefault();
         selectedIdx = (selectedIdx + 1) % Math.max(items.length, 1);
         syncSelection();
