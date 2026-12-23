@@ -50,7 +50,9 @@
   let state = {
     analysisId: null,
     target: null,
+    package: null,
     layers: [],
+    weakLayers: [],
     findings: {},
     scripts: {},
     selected: [],
@@ -163,9 +165,11 @@
         state = {
           analysisId: data.analysis_id,
           target: data.target,
+          package: data.package || (modePackage.checked ? pkgSelect.value : data.target),
           layers: data.detected_layers || [],
+          weakLayers: data.weak_layers || [],
           findings: data.findings || {},
-          scripts: {},
+          scripts: data.recommended_scripts || {},
           selected: [],
           coverage: [],
           ai: null,
@@ -174,6 +178,7 @@
         renderScan(data);
         resetDownstream();
         autoPickScripts();
+        renderPreflight(data.preflight);
       })
       .catch((err) => { showFeedback('Request failed: ' + err.message, 'danger'); setStep(1); })
       .finally(() => {
@@ -181,6 +186,135 @@
         analyzeBtn.innerHTML = '<i class="bi bi-shield-check"></i> Scan Layer RASP';
       });
   });
+
+  function resetDownstream() {
+    state.selected = [];
+    state.coverage = [];
+    state.ai = null;
+    state.gap = null;
+    coverageBox.classList.add('d-none');
+    coverageRows.innerHTML = '';
+    bundleMeta.textContent = '';
+    previewBundle.classList.add('d-none');
+    sendRunner.classList.add('d-none');
+    aiResult.classList.add('d-none');
+    aiEmpty.classList.remove('d-none');
+    aiEmpty.textContent = 'Belum ada AI match.';
+    gapHooks.innerHTML = '';
+    aiLayers.innerHTML = '';
+    $('raspRunPanel').classList.add('d-none');
+    $('raspRunOutput').textContent = '';
+  }
+
+  function renderPreflight(pre) {
+    const card = $('raspPreflightCard');
+    const box = $('raspPreflight');
+    if (!pre) { card.classList.add('d-none'); return; }
+    card.classList.remove('d-none');
+    const ok = (v) => (v ? '<span class="badge text-bg-success">ok</span>' : '<span class="badge text-bg-danger">no</span>');
+    box.innerHTML = `
+      <span class="fw-semibold">Preflight</span>
+      <span>device: <code>${esc(pre.device || '-')}</code> ${ok(!!pre.device)}</span>
+      <span>frida-server terpasang ${ok(pre.frida_server_installed)}</span>
+      <span>berjalan ${ok(pre.frida_server_running)}</span>
+      <span>package ${ok(pre.package_installed)}</span>
+      ${pre.ready ? '<span class="badge text-bg-success">siap dijalankan</span>'
+        : `<span class="badge text-bg-warning">${esc((pre.errors || []).join('; ') || 'belum siap')}</span>`}
+    `;
+  }
+
+  /* ---------------- history / resume ---------------- */
+  function loadHistory() {
+    jsonFetch('/rasp/analyses').then(({ data }) => {
+      const box = $('raspHistory');
+      const items = data.analyses || [];
+      if (!items.length) {
+        box.innerHTML = '<span class="text-muted small">Belum ada analisis tersimpan.</span>';
+        return;
+      }
+      box.innerHTML = '';
+      items.forEach((it) => {
+        const row = document.createElement('div');
+        row.className = 'border rounded p-1 px-2 d-flex justify-content-between align-items-center small';
+        const when = it.created_at ? new Date(it.created_at * 1000).toLocaleString() : '';
+        const verdict = it.verdict
+          ? `<span class="badge text-bg-secondary ms-1">${esc(it.verdict)}</span>` : '';
+        row.innerHTML = `
+          <div class="text-truncate">
+            <strong>${esc(it.target || it.id)}</strong>${verdict}
+            ${it.pipeline ? '<span class="badge text-bg-dark ms-1">auto</span>' : ''}
+            <div class="text-muted">${esc((it.layers || []).join(', ') || 'no layer')} · ${esc(when)}</div>
+          </div>
+          <button type="button" class="btn btn-sm btn-outline-primary py-0 px-2" data-resume="${esc(it.id)}">Resume</button>`;
+        box.appendChild(row);
+      });
+      box.querySelectorAll('[data-resume]').forEach((btn) => {
+        btn.addEventListener('click', () => resumeAnalysis(btn.dataset.resume));
+      });
+    }).catch(() => {
+      $('raspHistory').innerHTML = '<span class="text-muted small">Gagal memuat riwayat.</span>';
+    });
+  }
+
+  function resumeAnalysis(id) {
+    showFeedback('Memuat analisis ' + id + '...', 'info');
+    jsonFetch(`/rasp/analyses/${id}`).then(({ data }) => {
+      if (!data.success) { showFeedback(data.error || 'Gagal memuat', 'danger'); return; }
+      const a = data.analysis || {};
+      state = {
+        analysisId: id,
+        target: a.target,
+        package: a.package || a.target,
+        layers: a.layers || [],
+        weakLayers: a.weak_layers || [],
+        findings: a.findings || {},
+        scripts: data.recommended_scripts || {},
+        selected: (a.bypass || {}).scripts || [],
+        coverage: (a.bypass || {}).coverage || [],
+        ai: (a.match || {}).ai || null,
+        gap: (a.match || {}).gaps || null,
+      };
+      renderScan({
+        target: a.target,
+        detected_layers: state.layers,
+        findings: state.findings,
+        native_libs: a.native_libs || [],
+        decoded_classes: null,
+      });
+      renderPreflight(data.preflight);
+      clearFeedback();
+
+      // restore checkboxes from the stored selection, otherwise re-derive them
+      document.querySelectorAll('.rasp-script-check').forEach((c) => { c.checked = false; });
+      if (state.selected.length) {
+        document.querySelectorAll('.rasp-script-check').forEach((c) => {
+          c.checked = state.selected.includes(c.value);
+          const label = c.closest('label');
+          if (label) {
+            label.classList.toggle('btn-primary', c.checked);
+            label.classList.toggle('btn-outline-secondary', !c.checked);
+          }
+        });
+      } else {
+        autoPickScripts();
+      }
+
+      const bypass = a.bypass || {};
+      if (bypass.bundle_name) {
+        bundleMeta.textContent = `${bypass.bundle_name} · ${state.selected.length} script`;
+        previewBundle.classList.remove('d-none');
+        sendRunner.classList.remove('d-none');
+        renderCoverage();
+      }
+      if (state.ai) {
+        renderAi({ ai: state.ai, coverage: state.coverage, degraded: (a.match || {}).degraded });
+      }
+      if ((a.last_run || {}).output) {
+        renderRun(a.last_run);
+      }
+      setStep(bypass.bundle_name ? 5 : 2);
+    }).catch((err) => showFeedback('Error: ' + err.message, 'danger'));
+  }
 
   /* ---------------- step 2: findings ---------------- */
   function renderScan(data) {
@@ -251,6 +385,11 @@
           return;
         }
         renderEngine(data, engine);
+        // native evidence can promote a layer the smali scan missed
+        if (data.new_layers && data.new_layers.length) {
+          state.layers = Array.from(new Set([...(state.layers || []), ...data.new_layers]));
+          showFeedback(`Layer baru dari analisis native: ${data.new_layers.join(', ')}`, 'info');
+        }
         setStep(4);
       }).catch((err) => logTo(engineOutput, '[error] ' + err.message));
     });
@@ -422,8 +561,13 @@
     const v = (ai.verdict || 'unknown').toLowerCase();
     verdict.textContent = v;
     verdict.className = 'badge ' + (v === 'complete' ? 'text-bg-success' : v === 'partial' ? 'text-bg-warning' : 'text-bg-danger');
-    aiModel.textContent = [ai.provider, ai.model].filter(Boolean).join(' / ');
+    aiModel.textContent = data.degraded
+      ? 'mode matriks (AI gagal merespons)'
+      : [ai.provider, ai.model].filter(Boolean).join(' / ');
     aiSummary.textContent = ai.summary || '';
+    if (data.degraded) {
+      showFeedback('AI match gagal: ' + (data.error || 'LLM kosong') + '. Hasil di bawah dari matriks cakupan.', 'warning');
+    }
 
     aiLayers.innerHTML = '';
     (ai.layers || []).forEach((l) => {
@@ -467,23 +611,114 @@
     if (data.coverage) { state.coverage = data.coverage; renderCoverage(); }
   }
 
+  function renderRun(data) {
+    const panel = $('raspRunPanel');
+    const out = $('raspRunOutput');
+    panel.classList.remove('d-none');
+    const report = data.report || {};
+    const v = report.verdict || 'unknown';
+    $('raspRunVerdict').textContent = v;
+    $('raspRunVerdict').className = 'badge ' + (
+      v === 'ok' ? 'text-bg-success' : (v === 'degraded' || v === 'crashed') ? 'text-bg-warning' : 'text-bg-danger'
+    );
+    $('raspRunMeta').textContent =
+      `${data.package || ''} · ${data.script || ''} · gaps: ${data.included_gaps ? 'ya' : 'tidak'}`;
+    const lines = [];
+    (data.early_output || []).forEach((l) => { if (!lines.includes(l)) lines.push(l); });
+    (data.output || []).forEach((l) => { if (!lines.includes(l)) lines.push(l); });
+    out.textContent = lines.length ? lines.join('\n') : '(belum ada output)';
+    if (report.errors && report.errors.length) {
+      showFeedback('Hook gagal dimuat: ' + report.errors.join(' | '), 'danger');
+    } else if (v === 'ok') {
+      showFeedback('Bundle termuat dan gap hook diterapkan.', 'success');
+    }
+  }
+
   runBtn.addEventListener('click', () => {
     if (!state.analysisId) { showFeedback('Scan aplikasi dulu.', 'warning'); return; }
     if (!state.selected.length) { showFeedback('Build bypass dulu.', 'warning'); return; }
-    const pkg = state.target || (modePackage.checked ? pkgSelect.value : '');
+    const pkg = state.package || state.target || (modePackage.checked ? pkgSelect.value : '');
     if (!pkg) { showFeedback('Target package tidak diketahui.', 'danger'); return; }
     runBtn.disabled = true;
+    runBtn.innerHTML = '<span class="spinner-border spinner-border-sm"></span>';
     jsonFetch(`/rasp/analyze/${state.analysisId}/run`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ package: pkg, include_gaps: true }),
+      body: JSON.stringify({ package: pkg, include_gaps: true, wait_seconds: 6 }),
     }).then(({ data }) => {
-      if (!data.success) { showFeedback(data.error || 'Run failed', 'danger'); return; }
-      showFeedback(`Frida dijalankan pada ${data.package}. Lihat console di Script Runner.`, 'success');
+      if (!data.success) {
+        showFeedback(data.error || 'Run failed', 'danger');
+        if (data.preflight) renderPreflight(data.preflight);
+        return;
+      }
+      renderRun(data);
     }).catch((err) => showFeedback('Error: ' + err.message, 'danger'))
-      .finally(() => { runBtn.disabled = false; });
+      .finally(() => {
+        runBtn.disabled = false;
+        runBtn.innerHTML = '<i class="bi bi-play-fill"></i> Run on device';
+      });
+  });
+
+  /* ---------------- one-shot autonomous run ---------------- */
+  $('raspAutoBtn').addEventListener('click', () => {
+    const mode = modePackage.checked ? 'package' : 'upload';
+    const pkg = mode === 'package' ? pkgSelect.value : '';
+    if (mode === 'package' && !pkg) { showFeedback('Pilih package dulu.', 'danger'); return; }
+    const fileInput = $('raspApkFile');
+    if (mode === 'upload' && !fileInput.files.length) {
+      showFeedback('Pilih file APK atau pakai mode Installed Package.', 'danger');
+      return;
+    }
+    $('raspAutoBtn').disabled = true;
+    $('raspAutoBtn').innerHTML = '<span class="spinner-border spinner-border-sm"></span> Menjalankan pipeline...';
+    setStep(5);
+
+    const body = new FormData();
+    if (mode === 'package') body.append('package_name', pkg);
+    else body.append('apkFile', fileInput.files[0]);
+    body.append('engine', 'rea');
+    body.append('abi', $('raspAbi').value);
+    body.append('do_run', 'true');
+    body.append('wait_seconds', '6');
+
+    jsonFetch('/rasp/auto', { method: 'POST', body }).then(({ data }) => {
+      if (!data.success) {
+        showFeedback(data.error || 'Pipeline gagal', 'danger');
+        setStep(1);
+        return;
+      }
+      state = {
+        analysisId: data.analysis_id,
+        target: data.package || data.target,
+        package: data.package,
+        layers: data.layers || [],
+        weakLayers: data.weak_layers || [],
+        findings: {},
+        scripts: {},
+        selected: data.scripts || [],
+        coverage: data.coverage || [],
+        ai: data.ai || null,
+        gap: data.gap_script || null,
+      };
+      clearFeedback();
+      if (data.run && data.run.success) renderRun(data.run);
+      else if (data.run) showFeedback(data.run.error || 'Pipeline selesai tanpa run.', 'warning');
+      if (data.verdict || data.ai) {
+        renderAi({ ai: data.ai, coverage: data.coverage, degraded: data.degraded });
+      }
+      renderCoverage();
+      // refresh history list
+      loadHistory();
+      setStep(5);
+    }).catch((err) => showFeedback('Error: ' + err.message, 'danger'))
+      .finally(() => {
+        $('raspAutoBtn').disabled = false;
+        $('raspAutoBtn').innerHTML = '<i class="bi bi-lightning-charge me-1"></i> Auto (full)';
+      });
   });
 
   /* ---------------- init ---------------- */
   setStep(1);
+  loadHistory();
+  $('raspRefreshHistory').addEventListener('click', loadHistory);
 })();

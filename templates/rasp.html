@@ -18,9 +18,30 @@
       <span class="badge {{ 'text-bg-success' if engines.ghidra else 'text-bg-secondary' }}" title="Ghidra MCP">
         <i class="bi bi-diagram-3"></i> Ghidra {{ 'ready' if engines.ghidra else 'off' }}
       </span>
+      <button type="button" class="btn btn-sm btn-dark" id="raspAutoBtn" title="Scan, analyze, build, match and run without further clicks">
+        <i class="bi bi-lightning-charge me-1"></i> Auto (full)
+      </button>
       <a href="{{ url_for('agent_page') }}" class="btn btn-sm btn-outline-primary">
         <i class="bi bi-robot me-1"></i> Pentest Agent
       </a>
+    </div>
+  </div>
+
+  <div class="card mb-3 d-none" id="raspPreflightCard">
+    <div class="card-body py-2 d-flex flex-wrap align-items-center gap-2 small" id="raspPreflight"></div>
+  </div>
+
+  <div class="card mb-3" id="raspResumeCard">
+    <div class="card-header d-flex justify-content-between align-items-center">
+      <h3 class="h6 mb-0"><i class="bi bi-clock-history me-1"></i> Riwayat analisis</h3>
+      <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2" id="raspRefreshHistory" title="Reload">
+        <i class="bi bi-arrow-clockwise"></i>
+      </button>
+    </div>
+    <div class="card-body p-2">
+      <div id="raspHistory" class="d-flex flex-column gap-1" style="max-height: 22vh; overflow:auto;">
+        <span class="text-muted small">Memuat...</span>
+      </div>
     </div>
   </div>
 
@@ -212,6 +233,15 @@
             <div id="raspGapHooks" class="mt-2"></div>
           </div>
           <div id="raspAiEmpty" class="text-muted small">Belum ada AI match.</div>
+          <div id="raspRunPanel" class="d-none">
+            <div class="d-flex align-items-center gap-2 mb-1">
+              <span class="text-uppercase small text-muted fw-semibold">Run output</span>
+              <span class="badge" id="raspRunVerdict">-</span>
+              <small class="text-muted" id="raspRunMeta"></small>
+            </div>
+            <pre class="bg-body-tertiary border rounded p-2 small mb-0" id="raspRunOutput"
+                 style="min-height: 80px; max-height: 26vh; overflow:auto;"></pre>
+          </div>
         </div>
       </div>
     </div>

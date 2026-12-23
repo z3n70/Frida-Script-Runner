@@ -180,6 +180,135 @@ def _device_serial():
     return devices[0]["device_id"] if devices else None
 
 
+def _device_serial_for(package_name):
+    """Serial of a connected device that actually has the package installed."""
+    if not package_name:
+        return _device_serial()
+    info = there_is_adb_and_devices()
+    devices = [d for d in info.get("available_devices", []) if "device_id" in d]
+    if not devices:
+        return None
+    for dev in devices:
+        try:
+            out = subprocess.run(
+                ["adb", "-s", dev["device_id"], "shell", "pm", "path", package_name],
+                capture_output=True, text=True, timeout=10,
+            )
+        except Exception:
+            continue
+        if "package:" in (out.stdout or ""):
+            return dev["device_id"]
+    return devices[0]["device_id"]
+
+
+AAPT_CANDIDATES = (
+    os.path.expanduser("~/Library/Android/sdk/build-tools"),
+    "/opt/homebrew/share/android-commandlinetools/build-tools",
+    "/usr/local/share/android-commandlinetools/build-tools",
+    os.path.expanduser("~/Android/Sdk/build-tools"),
+)
+
+
+def _find_aapt2():
+    """Locate aapt2, preferring the newest build-tools (PATH copies are often absent)."""
+    import glob as _glob
+
+    for root in AAPT_CANDIDATES:
+        found = sorted(_glob.glob(os.path.join(root, "*", "aapt2")))
+        if found:
+            return found[-1]
+    for name in ("aapt2", "aapt"):
+        for p in os.environ.get("PATH", "").split(os.pathsep):
+            candidate = os.path.join(p, name)
+            if os.path.isfile(candidate):
+                return candidate
+    return None
+
+
+def _package_from_apk(apk_path):
+    """Read the real application id from the APK (aapt2 badging, then apktool.yml)."""
+    aapt2 = _find_aapt2()
+    if aapt2 and apk_path and os.path.exists(apk_path):
+        try:
+            out = subprocess.run(
+                [aapt2, "dump", "badging", apk_path],
+                capture_output=True, text=True, timeout=30,
+            )
+            m = re.search(r"package: name='([^']+)'", out.stdout or "")
+            if m:
+                return m.group(1)
+        except Exception:
+            pass
+    return None
+
+
+def _preflight(package_name=None):
+    """Device/frida readiness so the pipeline fails early with a real reason."""
+    checks = {
+        "device": None,
+        "frida_server_installed": False,
+        "frida_server_running": False,
+        "package_installed": None,
+        "ready": False,
+        "errors": [],
+    }
+    serial = _device_serial_for(package_name)
+    if not serial:
+        checks["errors"].append("No Android device connected")
+        return checks
+    checks["device"] = serial
+    from fsr.devices import frida_server_installed, is_frida_server_running
+
+    try:
+        checks["frida_server_installed"] = bool(frida_server_installed(serial))
+    except Exception as exc:
+        checks["errors"].append(f"frida-server check failed: {exc}")
+    try:
+        checks["frida_server_running"] = bool(is_frida_server_running(serial))
+    except Exception:
+        pass
+    if package_name:
+        try:
+            out = subprocess.run(
+                ["adb", "-s", serial, "shell", "pm", "path", package_name],
+                capture_output=True, text=True, timeout=10,
+            )
+            checks["package_installed"] = "package:" in (out.stdout or "")
+        except Exception:
+            pass
+        if not checks["package_installed"]:
+            checks["errors"].append(f"{package_name} is not installed on {serial}")
+    if not checks["frida_server_installed"]:
+        checks["errors"].append("frida-server is not installed on the device")
+    elif not checks["frida_server_running"]:
+        checks["errors"].append("frida-server is installed but not running")
+    checks["ready"] = not checks["errors"]
+    return checks
+
+
+def _recommended_scripts(layers):
+    """Layer -> concrete script files present in scripts/ (drives the UI auto-pick)."""
+    recommended = {}
+    for layer in layers or []:
+        found = _available(LAYER_SCRIPT_MAP.get(layer, []))
+        if found:
+            recommended[layer] = found
+    return recommended
+
+
+def _pick_scripts(analysis):
+    """One script per detected layer, preferring the shortest working set."""
+    recommended = _recommended_scripts(analysis.get("layers"))
+    chosen = []
+    for _layer, names in recommended.items():
+        # first entry in LAYER_SCRIPT_MAP order is the canonical bypass for the layer
+        if names and names[0] not in chosen:
+            chosen.append(names[0])
+    if not chosen and _available([UNIVERSAL_SCRIPT]):
+        chosen.append(UNIVERSAL_SCRIPT)
+    return chosen
+
+
 # ---------------------------------------------------------------- stage 1: pick app
 def _pull_apk(package_name, serial):
     from sslpindetect import SSLPinDetector
@@ -593,6 +722,138 @@ AI_SYSTEM_PROMPT = (
 )
 
 
+def _extract_json_object(content):
+    """Pull a JSON object out of a model reply (bare, fenced, or embedded)."""
+    content = (content or "").strip()
+    if not content:
+        return None
+    fence = re.search(r"```(?:json)?\s*(\{.*\})\s*```", content, re.S)
+    raw = fence.group(1) if fence else content
+    try:
+        parsed = json.loads(raw)
+    except Exception:
+        start, end = raw.find("{"), raw.rfind("}")
+        parsed = None
+        if start != -1 and end > start:
+            try:
+                parsed = json.loads(raw[start : end + 1])
+            except Exception:
+                parsed = None
+    return parsed if isinstance(parsed, dict) else None
+
+
+# consecutive total failures -> stop hammering the gateway for a while
+_AI_BREAKER = {"fails": 0, "open_until": 0.0}
+AI_BREAKER_THRESHOLD = 3
+AI_BREAKER_COOLDOWN = 600.0
+
+
+def _ai_breaker_open():
+    return time.time() < _AI_BREAKER["open_until"]
+
+
+def _ai_breaker_note(success):
+    if success:
+        _AI_BREAKER["fails"] = 0
+        _AI_BREAKER["open_until"] = 0.0
+        return
+    _AI_BREAKER["fails"] += 1
+    if _AI_BREAKER["fails"] >= AI_BREAKER_THRESHOLD:
+        _AI_BREAKER["open_until"] = time.time() + AI_BREAKER_COOLDOWN
+        log_to_fsr_logs(
+            f"[RASP] AI breaker open for {int(AI_BREAKER_COOLDOWN)}s "
+            f"after {_AI_BREAKER['fails']} failed matches"
+        )
+
+
+def _ai_cache_key(analysis, chosen):
+    import hashlib
+
+    raw = json.dumps(
+        {
+            "target": analysis.get("target"),
+            "layers": sorted(analysis.get("layers") or []),
+            "findings": {
+                k: (v or {}).get("indicators")
+                for k, v in (analysis.get("findings") or {}).items()
+            },
+            "scripts": sorted(chosen or []),
+        },
+        sort_keys=True,
+    )
+    return hashlib.sha256(raw.encode()).hexdigest()[:16]
+
+
+def _ai_cache_get(analysis, key):
+    path = os.path.join(_artifact_dir(analysis["id"]), "match_cache", f"{key}.json")
+    if not os.path.exists(path):
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            cached = json.load(f)
+        if time.time() - cached.get("at", 0) > 6 * 3600:
+            return None
+        return cached.get("ai")
+    except Exception:
+        return None
+
+
+def _ai_cache_put(analysis, key, ai):
+    path = os.path.join(_artifact_dir(analysis["id"]), "match_cache", f"{key}.json")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"at": time.time(), "ai": ai}, f, indent=2, default=str)
+    except Exception:
+        pass
+
+
+def _ai_chat_with_retry(prompt, max_tokens=2500, attempts=9):
+    """Gateways intermittently return an empty or non-JSON body (~30% here); retry.
+
+    Returns ``(parsed_or_none, last_response, last_raw_content)``. Providers that
+    fail for auth/config reasons are dropped after the first error so we do not
+    keep burning attempts on a dead endpoint.
+    """
+    if _ai_breaker_open():
+        remaining = int(_AI_BREAKER["open_until"] - time.time())
+        return None, {"success": False, "error": f"AI breaker open, retry in {remaining}s"}, ""
+    compact = re.sub(r"Loaded bypass scripts.*?\n", "", prompt, flags=re.S)
+    last = {"success": False, "error": "empty response"}
+    last_raw = ""
+    dead = set()
+    for idx in range(attempts):
+        variant = prompt if idx % 2 == 0 else compact
+        provider = None if idx < attempts - 2 else "openrouter"
+        if provider in dead:
+            provider = None
+        resp = llm_chat(
+            messages=[{"role": "user", "content": variant}],
+            system_prompt=AI_SYSTEM_PROMPT,
+            temperature=0.1 if idx % 2 == 0 else 0.3,
+            max_tokens=max_tokens,
+            provider=provider,
+        )
+        content = (resp.get("content") or "").strip()
+        if resp.get("success") and content:
+            parsed = _extract_json_object(content)
+            if parsed is not None:
+                _ai_breaker_note(True)
+                return parsed, resp, content
+            last, last_raw = resp, content
+            log_to_fsr_logs(f"[RASP] AI match attempt {idx + 1}: reply was not valid JSON")
+        else:
+            last = resp
+            err = resp.get("error") or "no content"
+            if provider and re.search(r"401|403|API key|not configured", err, re.I):
+                dead.add(provider)
+                log_to_fsr_logs(f"[RASP] AI provider {provider} unusable: {err[:120]}")
+            log_to_fsr_logs(f"[RASP] AI match attempt {idx + 1} empty: {err[:120]}")
+        time.sleep(min(1.0 + idx * 0.4, 3.0))
+    _ai_breaker_note(False)
+    return None, last, last_raw
+
+
 def _ai_match(analysis, chosen, coverage, engine_notes):
     if not is_llm_configured():
         return {
@@ -601,80 +862,89 @@ def _ai_match(analysis, chosen, coverage, engine_notes):
         }
 
     findings = analysis.get("findings") or {}
-    slim_findings = {
-        layer: {
-            "hits": info.get("count", 0),
-            "indicators": info.get("indicators", []),
-            "evidence": (info.get("evidence") or [])[:6],
-        }
-        for layer, info in findings.items()
-    }
-    script_bodies = []
+    # compact markdown beats a trailing JSON blob: the gateway drops those responses
+    lines = ["Detected RASP layers (smali scan):"]
+    for layer, info in findings.items():
+        inds = ", ".join(info.get("indicators") or [])
+        lines.append(f"- {layer} | {info.get('count', 0)} hits | indicators: {inds}")
+        ev = (info.get("evidence") or [])[:3]
+        if ev:
+            lines.append("  evidence: " + ", ".join(f"{e.get('class')}:{e.get('line')}" for e in ev))
+    if engine_notes.get("native_layers"):
+        lines.append("Native analysis layers: " + ", ".join(sorted(engine_notes["native_layers"])))
+    if analysis.get("native_libs"):
+        lines.append("Native libraries: " + ", ".join(analysis["native_libs"]))
+    findings_md = "\n".join(lines)
+
+    # summarize each script by its hook targets instead of shipping the whole body
+    script_summaries = []
     for name in chosen:
         path = os.path.join(SCRIPTS_DIRECTORY, name)
         if not os.path.exists(path):
             continue
         with open(path, "r", encoding="utf-8", errors="ignore") as f:
             body = f.read()
-        script_bodies.append(f"### {name}\n```javascript\n{body[:6000]}\n```")
+        targets = sorted(set(re.findall(r"['\"]([\w.$]+(?:/[\w.$]+)+)['\"]", body)))[:25]
+        apis = sorted(set(re.findall(r"(\w+)\s*:\s*function|\.(\w+)\s*=\s*function", body)))
+        apis = [a or b for a, b in apis if (a or b)]
+        script_summaries.append(
+            {
+                "script": name,
+                "lines": body.count("\n") + 1,
+                "classes": targets[:15],
+                "methods_overridden": apis[:15],
+                "native_exports": sorted(set(re.findall(r"Module\.findExportByName\(\s*\"([^\"]+)\"", body)))[:10],
+            }
+        )
 
     prompt = (
-        "## Target\n"
-        f"{analysis.get('target') or 'unknown'} (APK: {analysis.get('apk_path')})\n\n"
-        "## Detected RASP layers with evidence\n"
-        f"```json\n{json.dumps(slim_findings, indent=2)[:12000]}\n```\n\n"
-        "## Native analysis summary\n"
-        f"```json\n{json.dumps(engine_notes, indent=2)[:4000]}\n```\n\n"
-        "## Bypass scripts that will be loaded\n"
-        + "\n\n".join(script_bodies)
-        + "\n\n"
-        "## Task\n"
-        "Return JSON with this exact shape:\n"
-        "{\n"
-        '  "verdict": "complete" | "partial" | "insufficient",\n'
-        '  "summary": "2-4 sentences",\n'
-        '  "layers": [{"layer": "...", "status": "covered|partial|missing", '
-        '"why": "...", "gap": "what is still checked or null"}],\n'
-        '  "missing_hooks": [{"target": "fully.qualified.Class.method or libc symbol", '
-        '"reason": "...", "frida_snippet": "JavaScript"}],\n'
-        '  "recommended_order": ["script.js", "..."]\n'
-        "}\n"
-        "frida_snippet must be a standalone statement fragment (no Java.perform wrapper). "
-        "If everything is already handled, return an empty missing_hooks array."
+        "Output STRICT JSON ONLY (no prose, no code fence) with keys: verdict "
+        "(complete|partial|insufficient), summary (2-4 sentences), layers [{layer, status "
+        "(covered|partial|missing), why, gap}], missing_hooks [{target, reason, frida_snippet}], "
+        "recommended_order [script.js].\n"
+        "Decide per detected RASP layer whether the loaded Frida hooks really neutralize it. "
+        "Be strict: name the exact API/path the app checks and the hook that must intercept it. "
+        "frida_snippet is a bare statement fragment, no Java.perform wrapper. "
+        "If nothing is missing, missing_hooks is [].\n\n"
+        f"Target: {analysis.get('target') or 'unknown'} (APK {analysis.get('apk_path')})\n"
+        f"{findings_md}\n"
+        f"Loaded bypass scripts (hook inventory): {json.dumps(script_summaries)}\n\n"
+        "Valid verdict values are exactly: complete, partial, insufficient. "
+        "Respond with the JSON object now."
     )
 
-    resp = llm_chat(
-        messages=[{"role": "user", "content": prompt}],
-        system_prompt=AI_SYSTEM_PROMPT,
-        temperature=0.1,
-        max_tokens=3000,
-    )
-    if not resp.get("success"):
-        return {"success": False, "error": resp.get("error") or "LLM call failed"}
-
-    content = (resp.get("content") or "").strip()
-    fence = re.search(r"```(?:json)?\s*(\{.*\})\s*```", content, re.S)
-    raw_json = fence.group(1) if fence else content
-    parsed = None
-    try:
-        parsed = json.loads(raw_json)
-    except Exception:
-        start, end = raw_json.find("{"), raw_json.rfind("}")
-        if start != -1 and end > start:
-            try:
-                parsed = json.loads(raw_json[start : end + 1])
-            except Exception:
-                parsed = None
-    if not isinstance(parsed, dict):
+    parsed, resp, content = _ai_chat_with_retry(prompt, max_tokens=2500)
+    if parsed is None:
+        if content:
+            return {
+                "success": False,
+                "error": "LLM did not return parseable JSON",
+                "raw": content[:3000],
+            }
         return {
             "success": False,
-            "error": "LLM did not return parseable JSON",
-            "raw": content[:3000],
+            "error": (resp.get("error") or "LLM returned an empty response (gateway/model issue)"),
+            "raw": "",
         }
 
     parsed["success"] = True
     parsed["provider"] = resp.get("provider")
     parsed["model"] = resp.get("model")
+
+    # the model sometimes invents verdict labels; normalize to the UI contract
+    verdict = str(parsed.get("verdict") or "").strip().lower()
+    if verdict not in ("complete", "partial", "insufficient"):
+        statuses = {str(l.get("status") or "").lower() for l in parsed.get("layers") or []}
+        if parsed.get("missing_hooks"):
+            verdict = "partial" if "covered" in statuses else "insufficient"
+        elif "missing" in statuses:
+            verdict = "insufficient"
+        elif "partial" in statuses:
+            verdict = "partial"
+        else:
+            verdict = "complete"
+        parsed["verdict_raw"] = parsed.get("verdict")
+    parsed["verdict"] = verdict
 
     # attach the deterministic coverage so the UI can show both
     by_layer = {c["layer"]: c for c in coverage}
@@ -685,6 +955,50 @@ def _ai_match(analysis, chosen, coverage, engine_notes):
             item["scripts"] = by_layer[layer]["scripts"]
             item["matrix_status"] = by_layer[layer]["status"]
     return parsed
+
+
+def _matrix_verdict(coverage):
+    """Deterministic per-layer answer used when the LLM is unavailable or flaky."""
+    layers = []
+    for c in coverage:
+        status = c["status"]
+        if status == "covered":
+            why = f"{', '.join(c['scripts'])} maps to this layer's indicators ({', '.join(c['indicators'][:4])})"
+        elif status == "partial":
+            why = "Only the universal script is loaded; layer-specific indicators may still fire"
+        else:
+            why = "No loaded script targets this layer"
+        layers.append(
+            {
+                "layer": c["layer"],
+                "status": status,
+                "why": why,
+                "gap": None if status == "covered" else "layer has no dedicated hook",
+                "scripts": c["scripts"],
+                "detected_hits": c["hits"],
+                "matrix_status": status,
+            }
+        )
+    if any(l["status"] == "missing" for l in layers):
+        verdict = "insufficient"
+    elif any(l["status"] == "partial" for l in layers):
+        verdict = "partial"
+    else:
+        verdict = "complete"
+    return {
+        "success": True,
+        "degraded": True,
+        "verdict": verdict,
+        "summary": (
+            "AI match tidak tersedia (LLM gagal merespons). Verdict ini berasal dari matriks "
+            "cakupan deterministik: script per layer dibandingkan dengan layer yang terdeteksi."
+        ),
+        "layers": layers,
+        "missing_hooks": [],
+        "recommended_order": [s for c in coverage for s in c["scripts"]],
+        "provider": "matrix",
+        "model": "deterministic",
+    }
 
 
 def _materialize_gap_hooks(analysis, ai_result):
@@ -766,7 +1080,7 @@ def rasp_analyze():
         downloaded = False
 
         if package_name:
-            serial = _device_serial()
+            serial = _device_serial_for(package_name)
             if not serial:
                 return jsonify({"success": False, "error": "No Android device connected"}), 400
             log_to_fsr_logs(f"[RASP] Pulling {package_name} from {serial}")
@@ -781,6 +1095,8 @@ def rasp_analyze():
             os.makedirs(os.path.join(BASE_DIR, UPLOAD_FOLDER), exist_ok=True)
             apk_path = os.path.join(BASE_DIR, UPLOAD_FOLDER, secure_filename(f.filename))
             f.save(apk_path)
+            # the upload name is not the app id: run needs the real package to attach
+            package_name = _package_from_apk(apk_path) or ""
 
         log_to_fsr_logs(f"[RASP] Decoding {apk_path}")
         _decode_apk(apk_path, decoded, verbose=verbose)
@@ -802,6 +1118,7 @@ def rasp_analyze():
         analysis = {
             "id": analysis_id,
             "target": package_name or os.path.basename(apk_path),
+            "package": package_name or None,
             "apk_path": apk_copy,
             "abi": abi,
             "decoded_dir": decoded,
@@ -818,13 +1135,16 @@ def rasp_analyze():
                 "success": True,
                 "analysis_id": analysis_id,
                 "target": analysis["target"],
+                "package": analysis["package"],
                 "apk_path": os.path.basename(apk_copy),
                 "findings": findings,
                 "detected_layers": layers,
                 "weak_layers": weak,
+                "recommended_scripts": _recommended_scripts(layers),
                 "native_libs": analysis["native_libs"],
                 "decoded_classes": _count_smali(decoded),
                 "engines": {"rea": _rea_available(), "ghidra": _ghidra_available()},
+                "preflight": _preflight(package_name or None),
             }
         )
     except Exception as exc:
@@ -839,20 +1159,21 @@ def _count_smali(decoded_dir):
     return total
 
 
-@app.route("/rasp/analyze/<analysis_id>/native", methods=["POST"])
-def rasp_native_analysis(analysis_id):
-    """Stage 3: run the selected analysis engine against native libraries."""
-    analysis = _get_analysis(analysis_id)
-    if not analysis:
-        return jsonify({"success": False, "error": "Unknown analysis. Run the scan again."}), 404
-
-    payload = request.get_json(silent=True) or {}
-    engine = (payload.get("engine") or "native").strip()
-    abi = (payload.get("abi") or analysis.get("abi") or "arm64-v8a").strip()
-
-    libs = _extract_native_libs(analysis_id, analysis.get("apk_path"), abi=abi)
+# ---------------------------------------------------------------- autonomous pipeline
+def _do_native(analysis, engine="native", abi=None):
+    """Shared native-analysis step (route + pipeline)."""
+    abi = (abi or analysis.get("abi") or "arm64-v8a").strip()
+    libs = _extract_native_libs(analysis["id"], analysis.get("apk_path"), abi=abi)
     if not libs:
-        return jsonify({"success": True, "engine": engine, "available": True, "notes": [f"No native libs for {abi}"], "layers": {}})
+        return {
+            "success": True,
+            "engine": engine,
+            "available": True,
+            "notes": [f"No native libs for {abi}"],
+            "layers": {},
+            "abi": abi,
+            "libraries": [],
+        }
 
     if engine == "rea":
         result = _rea_native_analysis(libs)
@@ -882,12 +1203,7 @@ def rasp_native_analysis(analysis_id):
     result["success"] = True
     result["abi"] = abi
     result["libraries"] = result.get("libraries") or [os.path.basename(l) for l in libs]
-    analysis["native_analysis"] = {
-        "engine": engine,
-        "result": result,
-        "at": time.time(),
-    }
-    # native evidence can reveal layers the smali scan missed
+    analysis["native_analysis"] = {"engine": engine, "result": result, "at": time.time()}
     merged = _merge_engine_layers(analysis.get("findings"), result.get("layers"))
     result["combined_layers"] = merged
     new_layers = sorted(set(merged) - set(analysis.get("layers") or []))
@@ -896,7 +1212,314 @@ def rasp_native_analysis(analysis_id):
         result["new_layers"] = new_layers
         log_to_fsr_logs(f"[RASP] native analysis added layers: {', '.join(new_layers)}")
     _save_analysis(analysis)
-    return jsonify(result)
+    return result
+
+
+def _do_build(analysis, scripts):
+    built = _build_bypass(analysis, scripts)
+    if not built.get("success"):
+        return built
+    coverage = _coverage(analysis, built["scripts"])
+    analysis["bypass"] = {
+        "scripts": built["scripts"],
+        "bundle_path": built["bundle_path"],
+        "bundle_name": built["bundle_name"],
+        "coverage": coverage,
+        "at": time.time(),
+    }
+    _save_analysis(analysis)
+    return {**built, "coverage": coverage}
+
+
+def _self_verify(analysis, first_run, package, attempts=2, wait_seconds=6):
+    """Autonomous repair when a run fails: reorder scripts, then fall back to re-match.
+
+    Bundles that crash the target usually mean two hooks fight over the same native
+    symbol or the ordering is wrong, so ordering is tried before a new LLM call.
+    """
+    report = (first_run or {}).get("report") or {}
+    if report.get("verdict") == "ok":
+        return first_run, []
+    steps = []
+    scripts = list((analysis.get("bypass") or {}).get("scripts") or [])
+
+    rank = {"crashed": 0, "failed": 1, "degraded": 2, "ok": 3}
+    best_run, best_verdict = first_run, report.get("verdict", "failed")
+
+    def consider(run, detail):
+        nonlocal best_run, best_verdict
+        rep = (run or {}).get("report") or {}
+        v = rep.get("verdict", "failed")
+        detail["verdict"] = v
+        steps.append(detail)
+        if rank.get(v, 0) > rank.get(best_verdict, 0):
+            best_run, best_verdict = run, v
+        return v == "ok"
+
+    # 1) reversed order (cheap, no LLM)
+    if report.get("verdict") == "crashed" and len(scripts) > 1:
+        reversed_scripts = list(reversed(scripts))
+        built = _do_build(analysis, reversed_scripts)
+        if built.get("success"):
+            run = _execute_bundle(analysis, package, include_gaps=True, wait_seconds=wait_seconds)
+            if consider(run, {"remedy": "reverse_script_order", "order": reversed_scripts}):
+                run["self_verify"] = steps
+                return run, steps
+
+    # 2) one script at a time: isolate the script that crashes
+    if report.get("verdict") == "crashed" and len(scripts) > 1:
+        for name in scripts:
+            built = _do_build(analysis, [name])
+            if not built.get("success"):
+                continue
+            run = _execute_bundle(analysis, package, include_gaps=True, wait_seconds=wait_seconds)
+            if consider(run, {"remedy": "single_script", "scripts": [name]}):
+                run["self_verify"] = steps
+                return run, steps
+
+    # 3) last resort: new AI match with fresh gap hooks
+    if not (analysis.get("match") or {}).get("gaps"):
+        best_run["self_verify"] = steps
+        return best_run, steps
+    for i in range(attempts):
+        analysis["match"] = {k: v for k, v in (analysis.get("match") or {}).items() if k != "ai"}
+        re_match = _do_match(analysis, (analysis.get("bypass") or {}).get("scripts") or [])
+        detail = {
+            "remedy": "rematch",
+            "ai_verdict": (re_match.get("ai") or {}).get("verdict"),
+            "degraded": bool(re_match.get("degraded")),
+            "gap": (re_match.get("gap_script") or {}).get("name"),
+        }
+        run = _execute_bundle(analysis, package, include_gaps=True, wait_seconds=wait_seconds)
+        if consider(run, detail):
+            run["self_verify"] = steps
+            return run, steps
+    best_run["self_verify"] = steps
+    return best_run, steps
+
+
+def _run_pipeline(package=None, apk_path=None, engine="native", abi="arm64-v8a", scripts=None, do_run=True, wait_seconds=6):
+    """End-to-end RASP triage: acquire -> detect -> analyze -> bypass -> match -> run."""
+    steps = []
+
+    def step(name, status, **extra):
+        entry = {"step": name, "status": status, "at": time.time()}
+        entry.update(extra)
+        steps.append(entry)
+        log_to_fsr_logs(f"[RASP] pipeline {name}: {status}")
+        return entry
+
+    # 1+2 acquire + detect
+    analysis_id = _run_id()
+    adir = _analysis_dir(analysis_id)
+    decoded = _decode_dir(analysis_id)
+    downloaded = False
+    try:
+        if package:
+            serial = _device_serial_for(package)
+            if not serial:
+                return {"success": False, "error": "No Android device connected", "steps": steps}
+            apk_path = _pull_apk(package, serial)
+            downloaded = True
+        if not apk_path or not os.path.exists(apk_path):
+            return {"success": False, "error": "APK not available", "steps": steps}
+        _decode_apk(apk_path, decoded)
+    except Exception as exc:
+        step("detect", "failed", error=str(exc))
+        return {"success": False, "error": str(exc), "steps": steps}
+
+    apk_copy = os.path.join(adir, os.path.basename(apk_path))
+    try:
+        shutil.copy2(apk_path, apk_copy)
+    except Exception:
+        apk_copy = apk_path
+    if downloaded and os.path.exists(apk_path) and apk_copy != apk_path:
+        os.remove(apk_path)
+
+    if not package:
+        package = _package_from_apk(apk_copy) or ""
+
+    findings = _scan_smali(decoded)
+    active, weak = _classify(findings)
+    libs = _extract_native_libs(analysis_id, apk_copy, abi=abi)
+    analysis = {
+        "id": analysis_id,
+        "target": package or os.path.basename(apk_copy),
+        "package": package or None,
+        "apk_path": apk_copy,
+        "abi": abi,
+        "decoded_dir": decoded,
+        "findings": findings,
+        "layers": active,
+        "weak_layers": weak,
+        "native_libs": [os.path.basename(l) for l in libs],
+        "created_at": time.time(),
+        "pipeline": True,
+    }
+    _save_analysis(analysis)
+    step("detect", "ok", layers=active, weak_layers=weak, classes=_count_smali(decoded))
+
+    # 3 analyze
+    if libs:
+        native = _do_native(analysis, engine=engine, abi=abi)
+        step("analyze", "ok", engine=engine, layers=list((native.get("layers") or {}).keys()), new=native.get("new_layers"))
+    else:
+        step("analyze", "skipped", reason="no native libraries")
+
+    # 4 build
+    chosen = list(scripts or _pick_scripts(analysis))
+    built = _do_build(analysis, chosen)
+    if not built.get("success"):
+        step("bypass", "failed", error=built.get("error"))
+        return {"success": False, "analysis_id": analysis_id, "error": built.get("error"), "steps": steps}
+    step("bypass", "ok", scripts=built.get("scripts"), coverage=built.get("coverage"))
+
+    # 5 match
+    matched = _do_match(analysis, built.get("scripts"))
+    step(
+        "match",
+        "degraded" if matched.get("degraded") else "ok",
+        verdict=(matched.get("ai") or {}).get("verdict"),
+        gap=(matched.get("gap_script") or {}).get("name"),
+    )
+
+    result = {
+        "success": True,
+        "analysis_id": analysis_id,
+        "package": package,
+        "layers": analysis.get("layers"),
+        "weak_layers": weak,
+        "scripts": built.get("scripts"),
+        "coverage": matched.get("coverage"),
+        "ai": matched.get("ai"),
+        "degraded": bool(matched.get("degraded")),
+        "gap_script": (matched.get("gap_script") or {}).get("name"),
+        "steps": steps,
+    }
+
+    if not do_run:
+        result["run"] = None
+        return result
+
+    pre = _preflight(package)
+    result["preflight"] = pre
+    if not pre["ready"]:
+        step("run", "blocked", errors=pre["errors"])
+        result["run"] = {"success": False, "error": "; ".join(pre["errors"]), "preflight": pre}
+        return result
+
+    run = _execute_bundle(analysis, package, include_gaps=True, wait_seconds=wait_seconds)
+    step("run", (run.get("report") or {}).get("verdict", "unknown"), included_gaps=run.get("included_gaps"))
+    if (run.get("report") or {}).get("verdict") != "ok":
+        run, verify_steps = _self_verify(analysis, run, package, wait_seconds=wait_seconds)
+        if verify_steps:
+            step("self_verify", (run.get("report") or {}).get("verdict", "unknown"), attempts=len(verify_steps))
+    result["run"] = run
+    return result
+
+
+@app.route("/rasp/auto", methods=["POST"])
+def rasp_auto():
+    """One-shot autonomous run. JSON body: package/apk upload, engine, abi, scripts, do_run."""
+    try:
+        payload = request.get_json(silent=True) or {}
+        package = (payload.get("package") or request.form.get("package_name") or "").strip()
+        engine = (payload.get("engine") or request.form.get("engine") or "native").strip()
+        abi = (payload.get("abi") or request.form.get("abi") or "arm64-v8a").strip()
+        scripts = payload.get("scripts")
+        do_run_raw = payload.get("do_run", request.form.get("do_run", True))
+        do_run = str(do_run_raw).lower() not in ("false", "0", "no")
+        wait_seconds = int(payload.get("wait_seconds", request.form.get("wait_seconds", 6)))
+        apk_path = None
+
+        if "apkFile" in request.files and request.files["apkFile"].filename:
+            f = request.files["apkFile"]
+            if not f.filename.endswith(".apk"):
+                return jsonify({"success": False, "error": "Only .apk files are supported"}), 400
+            os.makedirs(os.path.join(BASE_DIR, UPLOAD_FOLDER), exist_ok=True)
+            apk_path = os.path.join(BASE_DIR, UPLOAD_FOLDER, secure_filename(f.filename))
+            f.save(apk_path)
+        elif not package:
+            return jsonify({"success": False, "error": "Provide a package name or an APK upload"}), 400
+
+        result = _run_pipeline(
+            package=package or None,
+            apk_path=apk_path,
+            engine=engine,
+            abi=abi,
+            scripts=scripts,
+            do_run=do_run,
+            wait_seconds=wait_seconds,
+        )
+        status = 200 if result.get("success") else 500
+        return jsonify(result), status
+    except Exception as exc:
+        log_to_fsr_logs(f"[RASP] pipeline failed: {exc}")
+        return jsonify({"success": False, "error": str(exc)}), 500
+
+
+@app.route("/rasp/analyses", methods=["GET"])
+def rasp_analyses():
+    """List persisted analyses so the UI can resume after a reload."""
+    return jsonify({"success": True, "analyses": _list_analyses()})
+
+
+def _list_analyses():
+    items = []
+    for name in os.listdir(RASP_DIR) if os.path.isdir(RASP_DIR) else []:
+        path = os.path.join(RASP_DIR, name, "analysis.json")
+        if not os.path.exists(path):
+            continue
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except Exception:
+            continue
+        items.append(
+            {
+                "id": data.get("id") or name,
+                "target": data.get("target"),
+                "package": data.get("package"),
+                "layers": data.get("layers") or [],
+                "weak_layers": data.get("weak_layers") or [],
+                "created_at": data.get("created_at"),
+                "has_bundle": bool((data.get("bypass") or {}).get("bundle_path")),
+                "verdict": ((data.get("match") or {}).get("ai") or {}).get("verdict"),
+                "gap": (data.get("match") or {}).get("gaps"),
+                "last_run": (data.get("last_run") or {}).get("report"),
+                "pipeline": bool(data.get("pipeline")),
+            }
+        )
+    items.sort(key=lambda i: i.get("created_at") or 0, reverse=True)
+    return items[:40]
+
+
+@app.route("/rasp/analyses/<analysis_id>", methods=["GET"])
+def rasp_analysis_state(analysis_id):
+    """Full stored state for one analysis (resume in the UI)."""
+    analysis = _get_analysis(analysis_id)
+    if not analysis:
+        return jsonify({"success": False, "error": "Unknown analysis"}), 404
+    return jsonify(
+        {
+            "success": True,
+            "analysis": analysis,
+            "recommended_scripts": _recommended_scripts(analysis.get("layers")),
+            "preflight": _preflight(analysis.get("package") or analysis.get("target")),
+        }
+    )
+
+
+@app.route("/rasp/analyze/<analysis_id>/native", methods=["POST"])
+def rasp_native_analysis(analysis_id):
+    """Stage 3: run the selected analysis engine against native libraries."""
+    analysis = _get_analysis(analysis_id)
+    if not analysis:
+        return jsonify({"success": False, "error": "Unknown analysis. Run the scan again."}), 404
+    payload = request.get_json(silent=True) or {}
+    engine = (payload.get("engine") or "native").strip()
+    abi = (payload.get("abi") or analysis.get("abi") or "arm64-v8a").strip()
+    return jsonify(_do_native(analysis, engine=engine, abi=abi))
 
 
 def _merge_engine_layers(*layer_maps):
@@ -923,20 +1546,62 @@ def rasp_build_bypass(analysis_id):
 
     payload = request.get_json(silent=True) or {}
     scripts = payload.get("scripts") or []
-    built = _build_bypass(analysis, scripts)
+    built = _do_build(analysis, scripts)
     if not built.get("success"):
         return jsonify(built), 400
+    return jsonify(built)
 
-    coverage = _coverage(analysis, built["scripts"])
-    analysis["bypass"] = {
-        "scripts": built["scripts"],
-        "bundle_path": built["bundle_path"],
-        "bundle_name": built["bundle_name"],
-        "coverage": coverage,
-        "at": time.time(),
+
+def _do_match(analysis, scripts):
+    """Match logic shared by the /match route and the autonomous pipeline."""
+    scripts = list(scripts or [])
+    coverage = _coverage(analysis, scripts)
+    cache_key = _ai_cache_key(analysis, scripts)
+    cached = _ai_cache_get(analysis, cache_key)
+    if cached:
+        gaps = _materialize_gap_hooks(analysis, cached)
+        analysis["match"] = {"ai": cached, "gaps": gaps and gaps["name"], "at": time.time()}
+        _save_analysis(analysis)
+        return {
+            "success": True,
+            "cached": True,
+            "coverage": coverage,
+            "ai": cached,
+            "gap_script": gaps,
+            "scripts": scripts,
+        }
+
+    engine_notes = {
+        "native_analysis": (analysis.get("native_analysis") or {}).get("engine"),
+        "native_layers": ((analysis.get("native_analysis") or {}).get("result") or {}).get("layers") or {},
+        "native_libs": analysis.get("native_libs") or [],
     }
+    ai = _ai_match(analysis, scripts, coverage, engine_notes)
+    if not ai.get("success"):
+        fallback = _matrix_verdict(coverage)
+        analysis["match"] = {"ai": fallback, "degraded": True, "at": time.time()}
+        _save_analysis(analysis)
+        return {
+            "success": True,
+            "degraded": True,
+            "error": ai.get("error"),
+            "coverage": coverage,
+            "ai": fallback,
+            "gap_script": None,
+            "scripts": scripts,
+        }
+
+    _ai_cache_put(analysis, cache_key, ai)
+    gaps = _materialize_gap_hooks(analysis, ai)
+    analysis["match"] = {"ai": ai, "gaps": gaps and gaps["name"], "at": time.time()}
     _save_analysis(analysis)
-    return jsonify({"success": True, **built, "coverage": coverage})
+    return {
+        "success": True,
+        "coverage": coverage,
+        "ai": ai,
+        "gap_script": gaps,
+        "scripts": scripts,
+    }
 
 
 @app.route("/rasp/analyze/<analysis_id>/match", methods=["POST"])
@@ -947,59 +1612,64 @@ def rasp_ai_match(analysis_id):
         return jsonify({"success": False, "error": "Unknown analysis"}), 404
 
     payload = request.get_json(silent=True) or {}
-    scripts = payload.get("scripts")
-    if not scripts:
-        scripts = (analysis.get("bypass") or {}).get("scripts") or []
-    coverage = _coverage(analysis, scripts)
+    scripts = payload.get("scripts") or (analysis.get("bypass") or {}).get("scripts") or []
+    return jsonify(_do_match(analysis, scripts))
 
-    engine_notes = {
-        "native_analysis": (analysis.get("native_analysis") or {}).get("engine"),
-        "native_layers": ((analysis.get("native_analysis") or {}).get("result") or {}).get("layers") or {},
-        "native_libs": analysis.get("native_libs") or [],
+
+RUNTIME_MARKERS = (
+    "[RASP-BUNDLE]",
+    "[RASP-GAP]",
+    "failed:",
+    "Error:",
+    "ReferenceError",
+    "TypeError",
+    "Script died",
+    "not found",
+    "unable to",
+)
+
+
+def _runtime_report(lines):
+    """Classify a frida console capture so the pipeline knows whether hooks loaded."""
+    text = "\n".join(lines or [])
+    ok_markers = [l for l in (lines or []) if "[RASP-BUNDLE]" in l or "[RASP-GAP]" in l]
+    crash = [l for l in (lines or []) if re.search(r"Process crashed|SIGSEGV|Fatal signal|SIGABRT|SIGILL|SIGBUS", l)]
+    failed = [l for l in (lines or []) if re.search(r"failed:|Script died|ReferenceError|TypeError|not found|unable to", l)]
+    errors = crash + failed
+    attached = bool(re.search(r"Spawned|Attaching|Resumed|Loaded|frida|Process", text, re.I))
+    if crash:
+        verdict = "crashed"
+    elif ok_markers and not errors:
+        verdict = "ok"
+    elif ok_markers:
+        verdict = "degraded"
+    else:
+        verdict = "failed"
+    return {
+        "loaded": bool(ok_markers),
+        "crashed": bool(crash),
+        "errors": errors[:12],
+        "ok_lines": ok_markers[:12],
+        "attached": attached,
+        "verdict": verdict,
     }
-    ai = _ai_match(analysis, scripts, coverage, engine_notes)
-    if not ai.get("success"):
-        return jsonify({"success": False, "error": ai.get("error"), "raw": ai.get("raw"), "coverage": coverage}), 502
-
-    gaps = _materialize_gap_hooks(analysis, ai)
-    analysis["match"] = {"ai": ai, "gaps": gaps and gaps["name"], "at": time.time()}
-    _save_analysis(analysis)
-
-    return jsonify(
-        {
-            "success": True,
-            "coverage": coverage,
-            "ai": ai,
-            "gap_script": gaps,
-            "scripts": scripts,
-        }
-    )
 
 
-@app.route("/rasp/analyze/<analysis_id>/run", methods=["POST"])
-def rasp_run(analysis_id):
-    """Run the built bundle (plus AI gap hooks) against the target on device."""
-    analysis = _get_analysis(analysis_id)
-    if not analysis:
-        return jsonify({"success": False, "error": "Unknown analysis"}), 404
-
-    payload = request.get_json(silent=True) or {}
-    package = (payload.get("package") or "").strip()
-    include_gaps = bool(payload.get("include_gaps", True))
-    if not package:
-        return jsonify({"success": False, "error": "package is required"}), 400
-
+def _execute_bundle(analysis, package, include_gaps=True, wait_seconds=6):
+    """Write the bundle (+gap hooks) and run it, returning captured output."""
     bypass = analysis.get("bypass") or {}
     bundle_path = bypass.get("bundle_path")
     if not bundle_path or not os.path.exists(bundle_path):
-        return jsonify({"success": False, "error": "Build the bypass bundle first"}), 400
+        return {"success": False, "error": "Build the bypass bundle first"}
 
     content = open(bundle_path, "r", encoding="utf-8", errors="ignore").read()
     gap_name = (analysis.get("match") or {}).get("gaps")
+    included = False
     if include_gaps and gap_name:
-        gap_path = os.path.join(_artifact_dir(analysis_id), gap_name)
+        gap_path = os.path.join(_artifact_dir(analysis["id"]), gap_name)
         if os.path.exists(gap_path):
             content += "\n\n" + open(gap_path, "r", encoding="utf-8", errors="ignore").read()
+            included = True
 
     import hashlib
     from fsr import runner, state
@@ -1011,17 +1681,78 @@ def rasp_run(analysis_id):
 
     if state.process and state.process.poll() is None:
         state.process.terminate()
+        time.sleep(0.4)
 
+    state.frida_output_buffer = []
     socketio.start_background_task(runner.run_frida_with_socketio, run_path, package, "")
-    return jsonify(
-        {
-            "success": True,
-            "package": package,
-            "script": name,
-            "included_gaps": bool(include_gaps and gap_name),
-            "message": "Frida started - watch the Script Runner console",
-        }
-    )
+    # poll the shared buffer so we can keep the FIRST lines too: a native crash
+    # dump is longer than the runner's 100-line ring and the trigger line is early
+    deadline = time.time() + max(1, min(20, int(wait_seconds)))
+    captured = []
+    last_len = 0
+    while time.time() < deadline:
+        time.sleep(0.25)
+        buf = list(state.frida_output_buffer or [])
+        if len(buf) > last_len:
+            captured.extend(buf[last_len:])
+            last_len = len(buf)
+        elif len(buf) < last_len:
+            # buffer was reset (runner restarted) - keep what we have
+            captured.extend(buf)
+            last_len = len(buf)
+        if captured and state.process is not None and state.process.poll() is not None:
+            break
+    early = captured[:40]
+    recent = captured[-60:]
+    running = bool(state.process and state.process.poll() is None)
+    report = _runtime_report(early + recent)
+    analysis["last_run"] = {
+        "package": package,
+        "script": name,
+        "included_gaps": included,
+        "running": running,
+        "output": recent,
+        "early_output": early,
+        "report": report,
+        "at": time.time(),
+    }
+    _save_analysis(analysis)
+    return {
+        "success": True,
+        "package": package,
+        "script": name,
+        "included_gaps": included,
+        "running": running,
+        "recent_output": recent,
+        "early_output": early,
+        "report": report,
+        "message": "Frida started - watch the Script Runner console",
+    }
+
+
+@app.route("/rasp/analyze/<analysis_id>/run", methods=["POST"])
+def rasp_run(analysis_id):
+    """Run the built bundle (plus AI gap hooks) against the target on device."""
+    analysis = _get_analysis(analysis_id)
+    if not analysis:
+        return jsonify({"success": False, "error": "Unknown analysis"}), 404
+
+    payload = request.get_json(silent=True) or {}
+    package = (payload.get("package") or analysis.get("package") or analysis.get("target") or "").strip()
+    include_gaps = bool(payload.get("include_gaps", True))
+    wait_seconds = int(payload.get("wait_seconds", 6))
+    if not package:
+        return jsonify({"success": False, "error": "package is required"}), 400
+
+    pre = _preflight(package)
+    if not pre["ready"]:
+        return jsonify({"success": False, "error": "; ".join(pre["errors"]), "preflight": pre}), 400
+
+    result = _execute_bundle(analysis, package, include_gaps=include_gaps, wait_seconds=wait_seconds)
+    if not result.get("success"):
+        return jsonify(result), 400
+    result["preflight"] = pre
+    return jsonify(result)
 
 
 @app.route("/rasp/analyze/<analysis_id>/file", methods=["GET"])
@@ -1031,6 +1762,8 @@ def rasp_file(analysis_id):
     if not analysis:
         return jsonify({"success": False, "error": "Unknown analysis"}), 404
     which = request.args.get("which") or "bundle"
+    if which not in ("bundle", "gap"):
+        return jsonify({"success": False, "error": "Invalid artifact selector"}), 400
     if which == "gap":
         gap_name = (analysis.get("match") or {}).get("gaps")
         path = os.path.join(_artifact_dir(analysis_id), gap_name) if gap_name else None
@@ -1040,3 +1773,80 @@ def rasp_file(analysis_id):
         return jsonify({"success": False, "error": "Artifact not generated yet"}), 404
     content = open(path, "r", encoding="utf-8", errors="ignore").read()
     return jsonify({"success": True, "path": path, "name": os.path.basename(path), "content": content})
+
+
+# ---------------------------------------------------------------- agent tools
+def agent_tool_rasp_pipeline(args):
+    """Autonomous RASP triage for the Pentest Agent (scan -> bypass -> run)."""
+    package = (args.get("package") or "").strip() or None
+    if not package:
+        return {"error": "package is required"}
+    engine = (args.get("engine") or "native").strip()
+    abi = (args.get("abi") or "arm64-v8a").strip()
+    scripts = args.get("scripts") if isinstance(args.get("scripts"), list) else None
+    do_run = bool(args.get("do_run", True))
+    wait = max(3, min(20, int(args.get("wait_seconds", 6))))
+    result = _run_pipeline(
+        package=package,
+        engine=engine,
+        abi=abi,
+        scripts=scripts,
+        do_run=do_run,
+        wait_seconds=wait,
+    )
+    # keep the agent payload small; the UI has the full record
+    run = result.get("run") or {}
+    if run.get("recent_output"):
+        run = {**run, "recent_output": run["recent_output"][-25:]}
+    result["run"] = run or None
+    return result
+
+
+def agent_tool_rasp_analysis(args):
+    """Read a stored RASP analysis (resume) by id, or list the latest ones."""
+    analysis_id = (args.get("analysis_id") or "").strip()
+    if not analysis_id:
+        return {"success": True, "analyses": _list_analyses()}
+    analysis = _get_analysis(analysis_id)
+    if not analysis:
+        return {"error": f"Unknown analysis: {analysis_id}"}
+    return {
+        "success": True,
+        "analysis_id": analysis_id,
+        "target": analysis.get("target"),
+        "package": analysis.get("package"),
+        "layers": analysis.get("layers"),
+        "weak_layers": analysis.get("weak_layers"),
+        "findings": {
+            k: {"count": (v or {}).get("count"), "indicators": (v or {}).get("indicators")}
+            for k, v in (analysis.get("findings") or {}).items()
+        },
+        "bypass": {
+            "scripts": (analysis.get("bypass") or {}).get("scripts"),
+            "coverage": (analysis.get("bypass") or {}).get("coverage"),
+        },
+        "verdict": ((analysis.get("match") or {}).get("ai") or {}).get("verdict"),
+        "gap": (analysis.get("match") or {}).get("gaps"),
+        "last_run": (analysis.get("last_run") or {}).get("report"),
+    }
+
+
+RASP_AGENT_TOOLS = {
+    "run_rasp_pipeline": {
+        "fn": agent_tool_rasp_pipeline,
+        "desc": (
+            "Autonomous RASP triage: pull APK, detect RASP layers in smali, analyze native .so, "
+            "build a crash-safe bypass bundle, AI-match the hooks against the detected layers, "
+            "then run it on the device and report the console output. "
+            'Args: {"package": "com.example.app", "engine": "native|rea|ghidra|both", '
+            '"abi": "arm64-v8a", "scripts": ["root_bypass.js"], "do_run": true, "wait_seconds": 6}'
+        ),
+    },
+    "read_rasp_analysis": {
+        "fn": agent_tool_rasp_analysis,
+        "desc": (
+            "List stored RASP analyses or read one by id (layers, findings, coverage, verdict, "
+            'last run report). Args: {"analysis_id": "abc123" } or {} to list'
+        ),
+    },
+}

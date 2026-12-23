@@ -17,6 +17,7 @@ from fsr.devices import (
 )
 from fsr.llm_client import llm_chat
 from fsr.re_tools_routes import RE_AGENT_TOOLS
+from fsr.rasp_routes import RASP_AGENT_TOOLS
 from fsr.runner import run_frida_with_socketio
 from fsr.skills import format_skills_context, get_skill, list_skills, match_skills_for_goal
 from fsr.state import BASE_DIR, SCRIPTS_DIRECTORY, UPLOAD_FOLDER, log_to_fsr_logs, socketio
@@ -395,6 +396,7 @@ TOOL_SPECS = {
         "desc": 'Read a SKILL.md playbook by id. Args: {"skill_id": "android-ssl-unpinning"}',
     },
     **RE_AGENT_TOOLS,
+    **RASP_AGENT_TOOLS,
 }
 
 
