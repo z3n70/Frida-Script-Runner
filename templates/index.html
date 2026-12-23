@@ -74,6 +74,9 @@
           <button type="button" class="obs-tab-btn" data-workbench-tab="devices" role="tab" aria-selected="false">
             <i class="bi bi-phone"></i> Devices
           </button>
+          <button type="button" class="obs-tab-btn" data-workbench-tab="retools" role="tab" aria-selected="false">
+            <i class="bi bi-tools"></i> RE Tools
+          </button>
         </div>
 
         <!-- Tab: Script Editor -->
@@ -218,6 +221,55 @@
                 </div>
               {% endif %}
             </div>
+          </div>
+        </div>
+
+        <!-- Tab: RE Tools (embedded toolkit) -->
+        <div class="obs-tab-panel obs-panel-pad" data-workbench-panel="retools" role="tabpanel">
+          <div class="d-flex flex-column gap-2">
+            <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
+              <span class="small text-muted">Pull target APK, lalu jalankan tool RE langsung dari sini.</span>
+              <a href="{{ url_for('re_tools_page') }}" class="small text-decoration-none">Full RE Toolkit <i class="bi bi-box-arrow-up-right"></i></a>
+            </div>
+
+            <div class="row g-2">
+              <div class="col-md-7">
+                <label for="reInlinePackage" class="form-label small">Target package</label>
+                <input type="text" id="reInlinePackage" class="form-control form-control-sm" placeholder="com.example.app">
+              </div>
+              <div class="col-md-5 d-flex align-items-end">
+                <button type="button" class="btn btn-sm btn-outline-primary w-100" id="reInlinePullBtn">
+                  <i class="bi bi-download"></i> Pull APK
+                </button>
+              </div>
+            </div>
+
+            <div class="row g-2">
+              <div class="col-md-5">
+                <label for="reInlineTool" class="form-label small">Tool</label>
+                <select id="reInlineTool" class="form-select form-select-sm">
+                  <option value="dexunprotector">DexUnprotector (unpack DEX)</option>
+                  <option value="blutter">Blutter (Flutter RE)</option>
+                  <option value="rea">REA (agent RE / APK resources)</option>
+                </select>
+              </div>
+              <div class="col-md-4">
+                <label for="reInlineTarget" class="form-label small">Target (APK path / lib dir)</label>
+                <input type="text" id="reInlineTarget" class="form-control form-control-sm" placeholder="tmp/apk_library/com.example.app/base.apk">
+              </div>
+              <div class="col-md-3 d-flex align-items-end">
+                <button type="button" class="btn btn-sm btn-primary w-100" id="reInlineRunBtn">
+                  <i class="bi bi-play-fill"></i> Run
+                </button>
+              </div>
+            </div>
+
+            <div class="form-check">
+              <input class="form-check-input" type="checkbox" id="reInlineJadx" checked>
+              <label class="form-check-label small" for="reInlineJadx">DexUnprotector: decompile &amp; annotate with jadx</label>
+            </div>
+
+            <pre class="bg-body-tertiary border rounded p-2 small mb-0" id="reInlineOutput" style="min-height: 120px; max-height: 32vh; overflow: auto;">Ready.</pre>
           </div>
         </div>
 

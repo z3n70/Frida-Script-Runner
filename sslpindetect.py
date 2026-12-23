@@ -134,6 +134,34 @@ class SSLPinDetector:
             "Conscrypt": [
                 "Lorg/conscrypt/ConscryptHostnameVerifier;",
                 "Lorg/conscrypt/TrustManagerImpl;"
+            ],
+            "RASP / Anti-Tamper": [
+                "isDebuggerConnected",
+                "Debug.isDebuggerConnected",
+                "ro.debuggable",
+                "ro.secure",
+                "Build.TAGS",
+                "test-keys",
+                "magisk",
+                "RootBeer",
+                "SafetyNet",
+                "integrity_token",
+                "attestation",
+                "goldfish",
+                "qemu"
+            ],
+            "RASP / Anti-Hooking": [
+                "frida-server",
+                "frida_gadget",
+                "linjector",
+                "27042",
+                "gum-js-loop",
+                "/proc/self/maps",
+                "TracerPid",
+                "ptrace",
+                "Lde/robv/android/xposed",
+                "libsubstrate",
+                "LSPosed"
             ]
         }
     

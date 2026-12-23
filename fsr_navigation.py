@@ -14,6 +14,8 @@ SIDEBAR_GROUPS = (
         ("features", "layer-forward", "APK/IPA Dump"),
         ("frida_gadget_injector_page", "plug", "Gadget Injector"),
         ("sslpindetect_page", "shield-lock", "SSL Detector"),
+        ("rasp_page", "shield-exclamation", "RASP Bypass"),
+        ("re_tools_page", "tools", "RE Toolkit"),
     )),
     ("Device tools", (
         ("inspector_page", "binoculars", "Logcat & Storage"),

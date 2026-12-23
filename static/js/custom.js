@@ -1304,3 +1304,96 @@ document.addEventListener('DOMContentLoaded', function () {
     });
   }
 });
+
+/* ---- Inline RE Tools (Script Runner tab) ---- */
+(function () {
+  var pullBtn = document.getElementById('reInlinePullBtn');
+  var runBtn = document.getElementById('reInlineRunBtn');
+  if (!pullBtn || !runBtn) return;
+
+  var pkgInput = document.getElementById('reInlinePackage');
+  var toolSel = document.getElementById('reInlineTool');
+  var targetInput = document.getElementById('reInlineTarget');
+  var jadxChk = document.getElementById('reInlineJadx');
+  var out = document.getElementById('reInlineOutput');
+  var activeRun = null;
+
+  function log(line) {
+    out.textContent += (out.textContent && out.textContent !== 'Ready.' ? '\n' : '') + line;
+    out.scrollTop = out.scrollHeight;
+  }
+
+  socket.on('re_tool_output', function (msg) {
+    if (msg.run_id !== activeRun) return;
+    log(msg.line);
+  });
+  socket.on('re_tool_done', function (msg) {
+    if (msg.run_id !== activeRun) return;
+    log('[done] ' + msg.status);
+    runBtn.disabled = false;
+    pullBtn.disabled = false;
+    activeRun = null;
+  });
+
+  pullBtn.addEventListener('click', function () {
+    var pkg = (pkgInput.value || '').trim();
+    if (!pkg) return;
+    pullBtn.disabled = true;
+    out.textContent = 'Pulling ' + pkg + '...';
+    fetch('/api/re-tools/pull-apk', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ package: pkg }),
+    })
+      .then(function (r) { return r.json(); })
+      .then(function (data) {
+        pullBtn.disabled = false;
+        if (!data.success) { log('[error] ' + (data.error || 'pull failed')); return; }
+        log('Pulled ' + data.apks.length + ' APK -> ' + data.dir);
+        targetInput.value = data.base_apk;
+      })
+      .catch(function (err) { pullBtn.disabled = false; log('[error] ' + err.message); });
+  });
+
+  runBtn.addEventListener('click', function () {
+    var tool = toolSel.value;
+    var target = (targetInput.value || '').trim();
+    if (!target) { log('[error] set a target first'); return; }
+    var values = {};
+    if (tool === 'dexunprotector') {
+      values = { target: target, out_dir: 'tmp/re_out', jadx: jadxChk.checked };
+    } else if (tool === 'rea') {
+      values = { command: 'decode-android-resources', target: target, extra: '--json' };
+    } else {
+      values = { lib_dir: target, out_dir: 'tmp/blutter_out' };
+    }
+    out.textContent = '';
+    runBtn.disabled = true;
+    fetch('/api/re-tools/' + tool + '/run', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'run', values: values }),
+    })
+      .then(function (r) { return r.json(); })
+      .then(function (data) {
+        if (!data.success) { runBtn.disabled = false; log('[error] ' + (data.error || 'run failed')); return; }
+        activeRun = data.run_id;
+        log('$ ' + data.command);
+      })
+      .catch(function (err) { runBtn.disabled = false; log('[error] ' + err.message); });
+  });
+})();
+
+/* ---- Receive a script sent from RE Toolkit ---- */
+(function () {
+  var pending = localStorage.getItem('fsr.pendingScript');
+  if (!pending) return;
+  localStorage.removeItem('fsr.pendingScript');
+  try {
+    var item = JSON.parse(pending);
+    if (window.setScriptContent) {
+      window.setScriptContent(item.content || '');
+      var cb = document.getElementById('customScriptCheckbox');
+      if (cb) { cb.checked = true; cb.value = '1'; }
+      var logContainer = document.getElementById('outputContainer');
+      if (logContainer) logContainer.innerHTML += '<div class="alert alert-info py-2 small">Loaded from RE Toolkit: <code>' + (item.name || 'artifact') + '</code></div>';
+    }
+  } catch (e) { /* ignore malformed payload */ }
+})();
