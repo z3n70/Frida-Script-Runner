@@ -1,0 +1,190 @@
+{% extends "base.html" %}
+
+{% block title %}
+    <title>Frida Script Runner | MCP Servers</title>
+{% endblock %}
+
+{% block body %}
+<div class="container1 obs-ai-page">
+  <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+    <div>
+      <h2 class="h5 fw-semibold mb-0"><i class="bi bi-plug text-primary me-2"></i>MCP Servers</h2>
+      <small class="text-muted">Kelola server <abbr title="Model Context Protocol">MCP</abbr> (stdio &amp; HTTP) yang dipakai Pentest Agent. Aktifkan, uji koneksi, impor dari OpenCode/Claude/Cursor, lalu panggil tool-nya.</small>
+    </div>
+    <div class="d-flex gap-2 flex-wrap">
+      <button type="button" class="btn btn-sm btn-outline-primary" id="mcpImportBtn" title="Scan OpenCode, Claude Desktop, Claude Code, Cursor configs">
+        <i class="bi bi-box-arrow-in-down me-1"></i> Import Local
+      </button>
+      <button type="button" class="btn btn-sm btn-primary" id="mcpNewBtn">
+        <i class="bi bi-plus-lg me-1"></i> New Server
+      </button>
+      <a href="{{ url_for('agent_page') }}" class="btn btn-sm btn-outline-secondary">
+        <i class="bi bi-robot me-1"></i> Pentest Agent
+      </a>
+    </div>
+  </div>
+
+  <div id="mcpImportBox" class="alert alert-secondary py-2 px-3 small mb-3" style="display:none;"></div>
+
+  <div class="row g-3">
+    <!-- Left: server list -->
+    <div class="col-lg-4">
+      <div class="card h-100">
+        <div class="card-header d-flex justify-content-between align-items-center">
+          <h3 class="h6 mb-0"><i class="bi bi-collection me-1"></i> Servers</h3>
+          <span class="small text-muted" id="mcpCountBadge">0</span>
+        </div>
+        <div class="card-body p-2 d-flex flex-column gap-2">
+          <input type="text" id="mcpSearchInput" class="form-control form-control-sm" placeholder="Filter server, kategori, tool...">
+          <div class="d-flex flex-column gap-2" id="mcpServerList" style="max-height: 64vh; overflow-y: auto;">
+            <div class="text-muted small p-2">Loading servers...</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Right: editor + tools -->
+    <div class="col-lg-8">
+      <div class="card mb-3">
+        <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
+          <h3 class="h6 mb-0" id="mcpEditorTitle"><i class="bi bi-plug me-1"></i> Server Configuration</h3>
+          <div class="d-flex gap-2 flex-wrap">
+            <button type="button" class="btn btn-sm btn-outline-secondary" id="mcpExportBtn" disabled title="Copy config for OpenCode / Claude Desktop">
+              <i class="bi bi-clipboard me-1"></i> Export
+            </button>
+            <button type="button" class="btn btn-sm btn-outline-danger" id="mcpDeleteBtn" disabled>
+              <i class="bi bi-trash"></i>
+            </button>
+          </div>
+        </div>
+        <div class="card-body d-flex flex-column gap-3">
+          <input type="hidden" id="mcpServerId" value="">
+          <div class="row g-2">
+            <div class="col-md-5">
+              <label for="mcpNameInput" class="form-label">Name</label>
+              <input type="text" id="mcpNameInput" class="form-control form-control-sm" placeholder="e.g. MobSF">
+            </div>
+            <div class="col-md-3">
+              <label for="mcpIdInput" class="form-label">ID</label>
+              <input type="text" id="mcpIdInput" class="form-control form-control-sm" placeholder="auto from name">
+            </div>
+            <div class="col-md-4">
+              <label for="mcpCategoryInput" class="form-label">Category</label>
+              <input type="text" id="mcpCategoryInput" class="form-control form-control-sm" placeholder="RE / Web / Cloud" value="Custom">
+            </div>
+          </div>
+
+          <div>
+            <label for="mcpDescInput" class="form-label">Description</label>
+            <input type="text" id="mcpDescInput" class="form-control form-control-sm" placeholder="What this server is used for...">
+          </div>
+
+          <div class="row g-2 align-items-end">
+            <div class="col-md-4">
+              <label for="mcpTransportInput" class="form-label">Transport</label>
+              <select id="mcpTransportInput" class="form-select form-select-sm">
+                <option value="stdio">stdio (spawn local command)</option>
+                <option value="http">http (streamable HTTP URL)</option>
+              </select>
+            </div>
+            <div class="col-md-3">
+              <label for="mcpTimeoutInput" class="form-label">Timeout (s)</label>
+              <input type="number" id="mcpTimeoutInput" class="form-control form-control-sm" min="1" max="300" value="30">
+            </div>
+            <div class="col-md-5 d-flex flex-wrap gap-3 pb-1">
+              <div class="form-check form-switch mb-0">
+                <input class="form-check-input" type="checkbox" id="mcpEnabledInput">
+                <label class="form-check-label small" for="mcpEnabledInput">Enabled</label>
+              </div>
+              <div class="form-check form-switch mb-0" title="List tools on probe; turn off for servers that do not implement tools/list">
+                <input class="form-check-input" type="checkbox" id="mcpListToolsInput" checked>
+                <label class="form-check-label small" for="mcpListToolsInput">List tools</label>
+              </div>
+            </div>
+          </div>
+
+          <div id="mcpStdioFields" class="d-flex flex-column gap-2">
+            <div class="row g-2">
+              <div class="col-md-5">
+                <label for="mcpCommandInput" class="form-label">Command</label>
+                <input type="text" id="mcpCommandInput" class="form-control form-control-sm" placeholder="/path/to/python atau npx">
+              </div>
+              <div class="col-md-7">
+                <label for="mcpArgsInput" class="form-label">Arguments <small class="text-muted fw-normal">(shell-quoted)</small></label>
+                <input type="text" id="mcpArgsInput" class="form-control form-control-sm" placeholder="bridge.py --ghidra-server http://127.0.0.1:8080/">
+              </div>
+            </div>
+            <div class="row g-2">
+              <div class="col-md-5">
+                <label for="mcpCwdInput" class="form-label">Working directory <small class="text-muted fw-normal">(optional)</small></label>
+                <input type="text" id="mcpCwdInput" class="form-control form-control-sm" placeholder="/path/to/server">
+              </div>
+              <div class="col-md-7">
+                <label for="mcpEnvInput" class="form-label">Environment <small class="text-muted fw-normal">(KEY=value per line)</small></label>
+                <textarea id="mcpEnvInput" class="form-control form-control-sm" rows="2" style="font-family: ui-monospace, Consolas, monospace; font-size: .78rem;" placeholder="PYTHONIOENCODING=utf-8&#10;API_KEY=..."></textarea>
+              </div>
+            </div>
+          </div>
+
+          <div id="mcpHttpFields" class="row g-2" style="display:none;">
+            <div class="col-md-5">
+              <label for="mcpUrlInput" class="form-label">URL</label>
+              <input type="text" id="mcpUrlInput" class="form-control form-control-sm" placeholder="http://127.0.0.1:9876/mcp">
+            </div>
+            <div class="col-md-7">
+              <label for="mcpHeadersInput" class="form-label">Headers <small class="text-muted fw-normal">(Name: value per line)</small></label>
+              <textarea id="mcpHeadersInput" class="form-control form-control-sm" rows="2" style="font-family: ui-monospace, Consolas, monospace; font-size: .78rem;" placeholder="Authorization: Bearer ..."></textarea>
+            </div>
+          </div>
+
+          <div id="mcpFeedback" class="alert py-2 px-3 mb-0 small" style="display:none;"></div>
+
+          <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
+            <small class="text-muted" id="mcpStatusHint">Belum diuji.</small>
+            <div class="d-flex gap-2">
+              <button type="button" class="btn btn-sm btn-outline-primary" id="mcpTestBtn" disabled>
+                <i class="bi bi-lightning-charge me-1"></i> Test / Probe
+              </button>
+              <button type="button" class="btn btn-sm btn-primary" id="mcpSaveBtn">
+                <i class="bi bi-save me-1"></i> Save Server
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tools + call console -->
+      <div class="card">
+        <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
+          <h3 class="h6 mb-0"><i class="bi bi-tools me-1"></i> Tools <span class="badge bg-secondary" id="mcpToolCount">0</span></h3>
+          <input type="text" id="mcpToolSearch" class="form-control form-control-sm" style="max-width: 260px;" placeholder="Filter tools...">
+        </div>
+        <div class="card-body">
+          <div class="row g-3">
+            <div class="col-lg-5">
+              <div id="mcpToolList" class="d-flex flex-column gap-1" style="max-height: 42vh; overflow-y: auto;">
+                <div class="text-muted small p-2">Pilih server lalu klik Test / Probe untuk memuat daftar tool.</div>
+              </div>
+            </div>
+            <div class="col-lg-7">
+              <label for="mcpCallToolInput" class="form-label">Tool</label>
+              <input type="text" id="mcpCallToolInput" class="form-control form-control-sm mb-2" placeholder="name_of_tool">
+              <label for="mcpCallArgsInput" class="form-label">Arguments (JSON object)</label>
+              <textarea id="mcpCallArgsInput" class="form-control form-control-sm mb-2" rows="4" style="font-family: ui-monospace, Consolas, monospace; font-size: .78rem;">{}</textarea>
+              <div class="d-flex justify-content-between align-items-center mb-2">
+                <small class="text-muted" id="mcpCallHint">Server harus Enabled untuk memanggil tool.</small>
+                <button type="button" class="btn btn-sm btn-primary" id="mcpCallBtn" disabled>
+                  <i class="bi bi-play-fill me-1"></i> Call Tool
+                </button>
+              </div>
+              <pre id="mcpCallOutput" class="border rounded p-2 mb-0" style="max-height: 28vh; overflow: auto; font-size: .76rem; white-space: pre-wrap; background: rgba(0,0,0,.18);">// output</pre>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="{{ url_for('static', filename='js/mcp.js', v=css_version) }}"></script>
+{% endblock %}

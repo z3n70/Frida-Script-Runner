@@ -29,6 +29,7 @@ from fsr.state import (
     SCRIPTS_DIRECTORY,
     UPLOAD_FOLDER,
     app,
+    get_ghidra_server_url,
     log_to_fsr_logs,
     socketio,
 )
@@ -114,18 +115,31 @@ NATIVE_ABIS = ["arm64-v8a", "armeabi-v7a", "x86_64", "x86"]
 
 _ANALYSES = {}
 _LOCK = threading.Lock()
+_RUN_LOCK = threading.RLock()  # one device run / pipeline at a time
 
 
 # ---------------------------------------------------------------- helpers
+def _valid_analysis_id(analysis_id):
+    """Only generated ids are addressable; blocks path traversal in every route."""
+    return bool(re.fullmatch(r"[A-Za-z0-9_-]{4,40}", analysis_id or "")) and ".." not in analysis_id
+
+
 def _analysis_dir(analysis_id):
     return os.path.join(RASP_DIR, analysis_id)
 
 
 def _get_analysis(analysis_id):
+    if not _valid_analysis_id(analysis_id):
+        return None
     with _LOCK:
         cached = _ANALYSES.get(analysis_id)
     if cached is not None:
-        return cached
+        # never resurrect an analysis that was pruned/deleted from disk
+        if os.path.exists(os.path.join(_analysis_dir(analysis_id), "analysis.json")):
+            return cached
+        with _LOCK:
+            _ANALYSES.pop(analysis_id, None)
+        return None
     # fall back to the on-disk record so analyses survive a server restart
     path = os.path.join(_analysis_dir(analysis_id), "analysis.json")
     if os.path.exists(path):
@@ -144,7 +158,9 @@ def _save_analysis(a):
     with _LOCK:
         _ANALYSES[a["id"]] = a
     try:
-        path = os.path.join(_analysis_dir(a["id"]), "analysis.json")
+        directory = _analysis_dir(a["id"])
+        os.makedirs(directory, exist_ok=True)
+        path = os.path.join(directory, "analysis.json")
         with open(path, "w", encoding="utf-8") as f:
             json.dump(a, f, indent=2, default=str)
     except Exception as exc:
@@ -310,6 +326,23 @@ def _pick_scripts(analysis):
 
 
 # ---------------------------------------------------------------- stage 1: pick app
+def _save_upload(file_storage):
+    """Store an uploaded APK under a unique name so concurrent uploads never collide."""
+    os.makedirs(os.path.join(BASE_DIR, UPLOAD_FOLDER), exist_ok=True)
+    safe = secure_filename(file_storage.filename or "upload.apk") or "upload.apk"
+    unique = f"{uuid.uuid4().hex[:12]}_{safe}"
+    path = os.path.join(BASE_DIR, UPLOAD_FOLDER, unique)
+    file_storage.save(path)
+    return path
+
+
+def _is_upload_path(path):
+    try:
+        return os.path.realpath(path).startswith(os.path.realpath(os.path.join(BASE_DIR, UPLOAD_FOLDER)) + os.sep)
+    except Exception:
+        return False
+
+
 def _pull_apk(package_name, serial):
     from sslpindetect import SSLPinDetector
 
@@ -569,7 +602,7 @@ def _rea_native_analysis(libs):
 
 
 def _ghidra_available():
-    url = os.environ.get("GHIDRA_SERVER_URL", "http://127.0.0.1:8080/")
+    url = get_ghidra_server_url()
     try:
         import requests
 
@@ -583,7 +616,7 @@ def _ghidra_native_analysis(libs):
     import requests
     from urllib.parse import urljoin
 
-    base = os.environ.get("GHIDRA_SERVER_URL", "http://127.0.0.1:8080/")
+    base = get_ghidra_server_url()
     result = {"engine": "ghidra", "available": _ghidra_available(), "strings": [], "functions": [], "notes": []}
     if not result["available"]:
         result["notes"].append(f"Ghidra MCP not reachable at {base}")
@@ -630,17 +663,58 @@ def _ghidra_native_analysis(libs):
 
 
 # ---------------------------------------------------------------- stage 4: build bypass
+def _validate_js_syntax(code, label="bundle"):
+    """Run node --check on generated JS so a broken bundle never reaches the device."""
+    node = _rea_bin()
+    if not node:
+        return True, "node unavailable - skipped syntax check"
+    try:
+        proc = subprocess.run(
+            [node, "--check"],
+            input=code,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            cwd=BASE_DIR,
+        )
+    except subprocess.TimeoutExpired:
+        return False, "node --check timed out"
+    if proc.returncode == 0:
+        return True, ""
+    err = (proc.stderr or "").strip() or (proc.stdout or "").strip()
+    return False, f"JS syntax check failed ({label}): {err[:500]}"
+
+
+def _safe_script_path(name):
+    """Resolve a script name inside scripts/ only; rejects ../ traversal and absolute paths."""
+    if not name or not isinstance(name, str):
+        return None
+    if os.path.isabs(name) or "/" in name or "\\" in name or name in (".", ".."):
+        return None
+    base = os.path.realpath(SCRIPTS_DIRECTORY)
+    candidate = os.path.realpath(os.path.join(base, name))
+    if os.path.dirname(candidate) != base:
+        return None
+    if not candidate.endswith(".js") or not os.path.isfile(candidate):
+        return None
+    return candidate
+
+
 def _build_bypass(analysis, selected_scripts):
     """Concatenate scripts into one crash-safe bundle, each in its own scope."""
+    if not os.path.exists(os.path.join(_analysis_dir(analysis["id"]), "analysis.json")):
+        return {"success": False, "error": "Analysis was deleted; run the scan again"}
     chosen = []
-    for name in selected_scripts:
+    paths = {}
+    for name in selected_scripts or []:
         if name in chosen:
             continue
-        path = os.path.join(SCRIPTS_DIRECTORY, name)
-        if os.path.exists(path):
+        path = _safe_script_path(name)
+        if path:
             chosen.append(name)
+            paths[name] = path
     if not chosen:
-        return {"success": False, "error": "No scripts selected"}
+        return {"success": False, "error": "No valid scripts selected"}
 
     header = [
         "/*",
@@ -659,7 +733,7 @@ def _build_bypass(analysis, selected_scripts):
     ]
     body = []
     for idx, name in enumerate(chosen):
-        with open(os.path.join(SCRIPTS_DIRECTORY, name), "r", encoding="utf-8", errors="ignore") as f:
+        with open(paths[name], "r", encoding="utf-8", errors="ignore") as f:
             content = f.read()
         # scripts that already wrap in Java.perform / use strict must be isolated
         body.append(f"  // ---- {name} ----")
@@ -673,6 +747,10 @@ def _build_bypass(analysis, selected_scripts):
     bundle = "\n".join(header + body + footer)
     out_name = f"rasp_bundle_{analysis['id']}.js"
     out_path = os.path.join(_artifact_dir(analysis["id"]), out_name)
+    ok, js_error = _validate_js_syntax(bundle, out_name)
+    if not ok:
+        log_to_fsr_logs(f"[RASP] bundle failed JS check: {js_error}")
+        return {"success": False, "error": js_error}
     with open(out_path, "w", encoding="utf-8") as f:
         f.write(bundle)
     return {
@@ -1024,6 +1102,10 @@ def _materialize_gap_hooks(analysis, ai_result):
     content = "\n".join(lines) + "\n"
     name = f"rasp_gap_{analysis['id']}.js"
     path = os.path.join(_artifact_dir(analysis["id"]), name)
+    ok, js_error = _validate_js_syntax(content, name)
+    if not ok:
+        log_to_fsr_logs(f"[RASP] gap hook failed JS check: {js_error}")
+        return None
     with open(path, "w", encoding="utf-8") as f:
         f.write(content)
     return {"name": name, "path": path, "content": content, "count": len(hooks)}
@@ -1092,9 +1174,7 @@ def rasp_analyze():
             f = request.files["apkFile"]
             if not f.filename.endswith(".apk"):
                 return jsonify({"success": False, "error": "Only .apk files are supported"}), 400
-            os.makedirs(os.path.join(BASE_DIR, UPLOAD_FOLDER), exist_ok=True)
-            apk_path = os.path.join(BASE_DIR, UPLOAD_FOLDER, secure_filename(f.filename))
-            f.save(apk_path)
+            apk_path = _save_upload(f)
             # the upload name is not the app id: run needs the real package to attach
             package_name = _package_from_apk(apk_path) or ""
 
@@ -1107,7 +1187,7 @@ def rasp_analyze():
             shutil.copy2(apk_path, apk_copy)
         except Exception:
             apk_copy = apk_path
-        if downloaded and os.path.exists(apk_path) and apk_copy != apk_path:
+        if (downloaded or _is_upload_path(apk_path)) and os.path.exists(apk_path) and apk_copy != apk_path:
             os.remove(apk_path)
 
         findings = _scan_smali(decoded)
@@ -1300,6 +1380,12 @@ def _self_verify(analysis, first_run, package, attempts=2, wait_seconds=6):
 
 def _run_pipeline(package=None, apk_path=None, engine="native", abi="arm64-v8a", scripts=None, do_run=True, wait_seconds=6):
     """End-to-end RASP triage: acquire -> detect -> analyze -> bypass -> match -> run."""
+    with _RUN_LOCK:
+        return _run_pipeline_locked(package, apk_path, engine, abi, scripts, do_run, wait_seconds)
+
+
+def _run_pipeline_locked(package=None, apk_path=None, engine="native", abi="arm64-v8a", scripts=None, do_run=True, wait_seconds=6):
+    """Pipeline body; caller holds `_RUN_LOCK`."""
     steps = []
 
     def step(name, status, **extra):
@@ -1333,7 +1419,7 @@ def _run_pipeline(package=None, apk_path=None, engine="native", abi="arm64-v8a",
         shutil.copy2(apk_path, apk_copy)
     except Exception:
         apk_copy = apk_path
-    if downloaded and os.path.exists(apk_path) and apk_copy != apk_path:
+    if (downloaded or _is_upload_path(apk_path)) and os.path.exists(apk_path) and apk_copy != apk_path:
         os.remove(apk_path)
 
     if not package:
@@ -1355,6 +1441,7 @@ def _run_pipeline(package=None, apk_path=None, engine="native", abi="arm64-v8a",
         "native_libs": [os.path.basename(l) for l in libs],
         "created_at": time.time(),
         "pipeline": True,
+        "steps": steps,
     }
     _save_analysis(analysis)
     step("detect", "ok", layers=active, weak_layers=weak, classes=_count_smali(decoded))
@@ -1398,6 +1485,8 @@ def _run_pipeline(package=None, apk_path=None, engine="native", abi="arm64-v8a",
     }
 
     if not do_run:
+        analysis["steps"] = steps
+        _save_analysis(analysis)
         result["run"] = None
         return result
 
@@ -1405,6 +1494,8 @@ def _run_pipeline(package=None, apk_path=None, engine="native", abi="arm64-v8a",
     result["preflight"] = pre
     if not pre["ready"]:
         step("run", "blocked", errors=pre["errors"])
+        analysis["steps"] = steps
+        _save_analysis(analysis)
         result["run"] = {"success": False, "error": "; ".join(pre["errors"]), "preflight": pre}
         return result
 
@@ -1415,6 +1506,9 @@ def _run_pipeline(package=None, apk_path=None, engine="native", abi="arm64-v8a",
         if verify_steps:
             step("self_verify", (run.get("report") or {}).get("verdict", "unknown"), attempts=len(verify_steps))
     result["run"] = run
+    result["steps"] = steps
+    analysis["steps"] = steps
+    _save_analysis(analysis)
     return result
 
 
@@ -1436,9 +1530,7 @@ def rasp_auto():
             f = request.files["apkFile"]
             if not f.filename.endswith(".apk"):
                 return jsonify({"success": False, "error": "Only .apk files are supported"}), 400
-            os.makedirs(os.path.join(BASE_DIR, UPLOAD_FOLDER), exist_ok=True)
-            apk_path = os.path.join(BASE_DIR, UPLOAD_FOLDER, secure_filename(f.filename))
-            f.save(apk_path)
+            apk_path = _save_upload(f)
         elif not package:
             return jsonify({"success": False, "error": "Provide a package name or an APK upload"}), 400
 
@@ -1488,6 +1580,7 @@ def _list_analyses():
                 "gap": (data.get("match") or {}).get("gaps"),
                 "last_run": (data.get("last_run") or {}).get("report"),
                 "pipeline": bool(data.get("pipeline")),
+                "steps": [(s.get("step"), s.get("status")) for s in (data.get("steps") or [])],
             }
         )
     items.sort(key=lambda i: i.get("created_at") or 0, reverse=True)
@@ -1506,6 +1599,88 @@ def rasp_analysis_state(analysis_id):
             "analysis": analysis,
             "recommended_scripts": _recommended_scripts(analysis.get("layers")),
             "preflight": _preflight(analysis.get("package") or analysis.get("target")),
+        }
+    )
+
+
+def _analysis_size(analysis_id):
+    total = 0
+    root = os.path.join(RASP_DIR, analysis_id)
+    for base, _dirs, files in os.walk(root):
+        for f in files:
+            try:
+                total += os.path.getsize(os.path.join(base, f))
+            except Exception:
+                pass
+    return total
+
+
+@app.route("/rasp/analyses/<analysis_id>", methods=["DELETE"])
+def rasp_analysis_delete(analysis_id):
+    """Delete a stored analysis (decoded smali, artifacts, APK copy)."""
+    if "/" in analysis_id or "\\" in analysis_id or not _valid_analysis_id(analysis_id):
+        return jsonify({"success": False, "error": "Invalid analysis id"}), 400
+    path = os.path.join(RASP_DIR, analysis_id)
+    if not os.path.isdir(path):
+        return jsonify({"success": False, "error": "Unknown analysis"}), 404
+    with _LOCK:
+        _ANALYSES.pop(analysis_id, None)
+    freed = _analysis_size(analysis_id)
+    shutil.rmtree(path, ignore_errors=True)
+    log_to_fsr_logs(f"[RASP] deleted analysis {analysis_id} ({freed // (1024 * 1024)} MB)")
+    return jsonify({"success": True, "id": analysis_id, "freed_bytes": freed})
+
+
+@app.route("/rasp/analyses/prune", methods=["POST"])
+def rasp_analyses_prune():
+    """Keep the newest N analyses, delete the rest. JSON: {keep: 5, max_age_hours: 72}."""
+    payload = request.get_json(silent=True) or {}
+    keep = max(1, int(payload.get("keep", 5)))
+    max_age = float(payload.get("max_age_hours", 72)) * 3600
+    items = _list_analyses()
+    now = time.time()
+    removed = []
+    freed = 0
+    for i, item in enumerate(items):
+        aid = item["id"]
+        if not _valid_analysis_id(aid) or aid in (".", ".."):
+            continue
+        too_old = max_age > 0 and (now - (item.get("created_at") or 0)) > max_age
+        if i < keep and not too_old:
+            continue
+        size = _analysis_size(aid)
+        shutil.rmtree(os.path.join(RASP_DIR, aid), ignore_errors=True)
+        with _LOCK:
+            _ANALYSES.pop(aid, None)
+        removed.append(aid)
+        freed += size
+    # orphan directories (partial runs / older versions) have no analysis.json and
+    # are invisible to _list_analyses, so sweep them by age as well
+    known = {item["id"] for item in items}
+    for name in os.listdir(RASP_DIR) if os.path.isdir(RASP_DIR) else []:
+        p = os.path.join(RASP_DIR, name)
+        if name in known or not os.path.isdir(p) or not _valid_analysis_id(name):
+            continue
+        try:
+            age = now - os.path.getmtime(p)
+        except Exception:
+            continue
+        if age > 3600:  # leave fresh in-progress dirs alone
+            size = _analysis_size(name)
+            shutil.rmtree(p, ignore_errors=True)
+            with _LOCK:
+                _ANALYSES.pop(name, None)
+            removed.append(name)
+            freed += size
+    _prune_run_files(max_age=0)
+    log_to_fsr_logs(f"[RASP] pruned {len(removed)} analyses, freed {freed // (1024 * 1024)} MB")
+    return jsonify(
+        {
+            "success": True,
+            "removed": removed,
+            "freed_bytes": freed,
+            "remaining": len(_list_analyses()),
+            "run_files_cleaned": True,
         }
     )
 
@@ -1655,6 +1830,40 @@ def _runtime_report(lines):
     }
 
 
+def _prune_run_files(max_age=300):
+    """Drop stale rasp_run_*.js scratch copies (the runner reads them at spawn)."""
+    now = time.time()
+    try:
+        names = os.listdir(TMP_DIR)
+    except Exception:
+        return 0
+    removed = 0
+    for n in names:
+        if not (n.startswith("rasp_run_") and n.endswith(".js")):
+            continue
+        p = os.path.join(TMP_DIR, n)
+        try:
+            if now - os.path.getmtime(p) > max_age:
+                os.remove(p)
+                removed += 1
+        except Exception:
+            pass
+    return removed
+
+
+def _absorb_output(captured, buf):
+    """Append new lines from the runner's sliding tail buffer, keeping the overlap."""
+    if not buf:
+        return
+    top = min(len(captured), len(buf))
+    overlap = 0
+    for k in range(top, 0, -1):
+        if captured[-k:] == buf[:k]:
+            overlap = k
+            break
+    captured.extend(buf[overlap:])
+
+
 def _execute_bundle(analysis, package, include_gaps=True, wait_seconds=6):
     """Write the bundle (+gap hooks) and run it, returning captured output."""
     bypass = analysis.get("bypass") or {}
@@ -1671,40 +1880,53 @@ def _execute_bundle(analysis, package, include_gaps=True, wait_seconds=6):
             content += "\n\n" + open(gap_path, "r", encoding="utf-8", errors="ignore").read()
             included = True
 
+    ok, js_error = _validate_js_syntax(content, "run bundle")
+    if not ok:
+        return {"success": False, "error": js_error}
+
     import hashlib
     from fsr import runner, state
 
+    _prune_run_files()
     name = "rasp_run_" + hashlib.sha256(content.encode()).hexdigest()[:16] + ".js"
     run_path = os.path.join(TMP_DIR, name)
     with open(run_path, "w", encoding="utf-8") as f:
         f.write(content)
 
-    if state.process and state.process.poll() is None:
-        state.process.terminate()
-        time.sleep(0.4)
+    with _RUN_LOCK:
+        # never kill a session owned by the Script Runner / agent; only replace our own
+        if state.process_running():
+            if state.process_owner in (None, "rasp"):
+                state.stop_process(owner="rasp") or state.stop_process(owner=state.process_owner)
+                time.sleep(0.4)
+            else:
+                return {"success": False, "error": f"A {state.process_owner or 'UI'} Frida session is running; stop it first"}
 
-    state.frida_output_buffer = []
-    socketio.start_background_task(runner.run_frida_with_socketio, run_path, package, "")
-    # poll the shared buffer so we can keep the FIRST lines too: a native crash
-    # dump is longer than the runner's 100-line ring and the trigger line is early
-    deadline = time.time() + max(1, min(20, int(wait_seconds)))
-    captured = []
-    last_len = 0
-    while time.time() < deadline:
-        time.sleep(0.25)
-        buf = list(state.frida_output_buffer or [])
-        if len(buf) > last_len:
-            captured.extend(buf[last_len:])
-            last_len = len(buf)
-        elif len(buf) < last_len:
-            # buffer was reset (runner restarted) - keep what we have
-            captured.extend(buf)
-            last_len = len(buf)
-        if captured and state.process is not None and state.process.poll() is not None:
-            break
+        # pin the device for the duration of this run (restored afterwards)
+        prev_device = getattr(state, "selected_device_id", None)
+        serial = _device_serial_for(package)
+        if serial:
+            state.selected_device_id = serial
+        try:
+            state.rasp_output_buffer.clear()
+            socketio.start_background_task(runner.run_frida_with_socketio, run_path, package, "", "rasp")
+            # poll the private buffer so we can keep the FIRST lines too: a native crash
+            # dump is longer than the runner's 100-line ring and the trigger line is early
+            deadline = time.time() + max(1, min(20, int(wait_seconds)))
+            captured = []
+            while time.time() < deadline:
+                time.sleep(0.25)
+                _absorb_output(captured, list(state.rasp_output_buffer or []))
+                if captured and state.process is not None and state.process.poll() is not None:
+                    break
+            _absorb_output(captured, list(state.rasp_output_buffer or []))
+        finally:
+            state.selected_device_id = prev_device
+            # the run was captured; free the device so the Script Runner works again
+            state.stop_process(owner="rasp", force=True)
     early = captured[:40]
     recent = captured[-60:]
-    running = bool(state.process and state.process.poll() is None)
+    running = False  # the process is terminated after capture; device is free again
     report = _runtime_report(early + recent)
     analysis["last_run"] = {
         "package": package,
@@ -1726,7 +1948,7 @@ def _execute_bundle(analysis, package, include_gaps=True, wait_seconds=6):
         "recent_output": recent,
         "early_output": early,
         "report": report,
-        "message": "Frida started - watch the Script Runner console",
+        "message": "RASP bundle executed; output captured and the device was released",
     }
 
 
@@ -1773,6 +1995,17 @@ def rasp_file(analysis_id):
         return jsonify({"success": False, "error": "Artifact not generated yet"}), 404
     content = open(path, "r", encoding="utf-8", errors="ignore").read()
     return jsonify({"success": True, "path": path, "name": os.path.basename(path), "content": content})
+
+
+@app.route("/rasp/stop", methods=["POST"])
+def rasp_stop():
+    """Stop the currently running RASP frida process only (never a user/agent session)."""
+    from fsr import state
+
+    was_running = state.process_owner == "rasp" and state.process_running()
+    if was_running:
+        state.stop_process(owner="rasp", force=True)
+    return jsonify({"success": True, "was_running": was_running})
 
 
 # ---------------------------------------------------------------- agent tools

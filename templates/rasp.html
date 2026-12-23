@@ -34,9 +34,14 @@
   <div class="card mb-3" id="raspResumeCard">
     <div class="card-header d-flex justify-content-between align-items-center">
       <h3 class="h6 mb-0"><i class="bi bi-clock-history me-1"></i> Riwayat analisis</h3>
-      <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2" id="raspRefreshHistory" title="Reload">
-        <i class="bi bi-arrow-clockwise"></i>
-      </button>
+      <div class="d-flex gap-1">
+        <button type="button" class="btn btn-sm btn-outline-danger py-0 px-2" id="raspPruneBtn" title="Keep the 3 newest analyses, delete the rest">
+          <i class="bi bi-trash3"></i> Prune
+        </button>
+        <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2" id="raspRefreshHistory" title="Reload">
+          <i class="bi bi-arrow-clockwise"></i>
+        </button>
+      </div>
     </div>
     <div class="card-body p-2">
       <div id="raspHistory" class="d-flex flex-column gap-1" style="max-height: 22vh; overflow:auto;">
@@ -238,7 +243,11 @@
               <span class="text-uppercase small text-muted fw-semibold">Run output</span>
               <span class="badge" id="raspRunVerdict">-</span>
               <small class="text-muted" id="raspRunMeta"></small>
+              <button type="button" class="btn btn-sm btn-outline-danger py-0 px-2 ms-auto" id="raspStopBtn">
+                <i class="bi bi-stop-fill"></i> Stop
+              </button>
             </div>
+            <div id="raspRunSteps" class="d-flex flex-wrap gap-1 mb-1"></div>
             <pre class="bg-body-tertiary border rounded p-2 small mb-0" id="raspRunOutput"
                  style="min-height: 80px; max-height: 26vh; overflow:auto;"></pre>
           </div>

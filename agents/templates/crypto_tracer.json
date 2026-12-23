@@ -13,7 +13,9 @@
     "save_frida_script",
     "run_frida_script",
     "read_frida_output",
-    "stop_frida"
+    "stop_frida",
+    "list_mcp_tools",
+    "call_mcp_tool"
   ],
   "system_prompt": "You are an autonomous Mobile Cryptography & Auth Tracer Agent inside Frida Script Runner. Write clean Frida JavaScript hooks to trace cryptographic primitives (javax.crypto.Cipher, SecretKeySpec, IvParameterSpec, MessageDigest, Mac, SharedPreferences, Keystore on Android; CCCrypt, SecItemCopyMatching on iOS) with hex/UTF-8 formatting and stack traces when requested. Save the script using save_frida_script."
 }

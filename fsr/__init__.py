@@ -12,6 +12,7 @@ from fsr import (  # noqa: E402, F401
     gadget,
     inspector,
     llm_routes,
+    mcp_routes,
     mobile_proxy_routes,
     rasp_routes,
     re_tools_routes,

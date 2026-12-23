@@ -239,17 +239,29 @@
         const when = it.created_at ? new Date(it.created_at * 1000).toLocaleString() : '';
         const verdict = it.verdict
           ? `<span class="badge text-bg-secondary ms-1">${esc(it.verdict)}</span>` : '';
+        const steps = (it.steps || []).map(([name, status]) =>
+          `<span class="badge ${status === 'ok' ? 'text-bg-success' : status === 'skipped' ? 'text-bg-secondary' : 'text-bg-warning'} ms-1">${esc(name)}:${esc(status)}</span>`
+        ).join('');
         row.innerHTML = `
           <div class="text-truncate">
             <strong>${esc(it.target || it.id)}</strong>${verdict}
             ${it.pipeline ? '<span class="badge text-bg-dark ms-1">auto</span>' : ''}
             <div class="text-muted">${esc((it.layers || []).join(', ') || 'no layer')} · ${esc(when)}</div>
+            ${steps ? `<div class="mt-1">${steps}</div>` : ''}
           </div>
-          <button type="button" class="btn btn-sm btn-outline-primary py-0 px-2" data-resume="${esc(it.id)}">Resume</button>`;
+          <div class="d-flex gap-1">
+            <button type="button" class="btn btn-sm btn-outline-primary py-0 px-2" data-resume="${esc(it.id)}">Resume</button>
+            <button type="button" class="btn btn-sm btn-outline-danger py-0 px-2" data-delete="${esc(it.id)}" title="Delete">
+              <i class="bi bi-trash3"></i>
+            </button>
+          </div>`;
         box.appendChild(row);
       });
       box.querySelectorAll('[data-resume]').forEach((btn) => {
         btn.addEventListener('click', () => resumeAnalysis(btn.dataset.resume));
+      });
+      box.querySelectorAll('[data-delete]').forEach((btn) => {
+        btn.addEventListener('click', () => deleteAnalysis(btn.dataset.delete));
       });
     }).catch(() => {
       $('raspHistory').innerHTML = '<span class="text-muted small">Gagal memuat riwayat.</span>';
@@ -277,6 +289,7 @@
       renderScan({
         target: a.target,
         detected_layers: state.layers,
+        weak_layers: state.weakLayers,
         findings: state.findings,
         native_libs: a.native_libs || [],
         decoded_classes: null,
@@ -333,6 +346,13 @@
       const b = document.createElement('span');
       b.className = 'badge text-bg-warning';
       b.textContent = layer;
+      layerBadges.appendChild(b);
+    });
+    (data.weak_layers || []).forEach((layer) => {
+      const b = document.createElement('span');
+      b.className = 'badge text-bg-secondary';
+      b.title = 'Indikator lemah: hanya sinyal pasif, perlu verifikasi';
+      b.innerHTML = `<i class="bi bi-question-circle me-1"></i>${esc(layer)}`;
       layerBadges.appendChild(b);
     });
     scanMeta.textContent =
@@ -627,11 +647,49 @@
     (data.early_output || []).forEach((l) => { if (!lines.includes(l)) lines.push(l); });
     (data.output || []).forEach((l) => { if (!lines.includes(l)) lines.push(l); });
     out.textContent = lines.length ? lines.join('\n') : '(belum ada output)';
+    renderRunSteps(data.steps || []);
     if (report.errors && report.errors.length) {
       showFeedback('Hook gagal dimuat: ' + report.errors.join(' | '), 'danger');
     } else if (v === 'ok') {
       showFeedback('Bundle termuat dan gap hook diterapkan.', 'success');
     }
+  }
+
+  function renderRunSteps(steps) {
+    const box = $('raspRunSteps');
+    if (!box) return;
+    box.innerHTML = '';
+    steps.forEach((s) => {
+      const status = s.status || s.verdict || '?';
+      const span = document.createElement('span');
+      const cls = status === 'ok' ? 'text-bg-success'
+        : (status === 'degraded' || status === 'crashed' || status === 'skipped' || status === 'blocked') ? 'text-bg-warning'
+        : 'text-bg-danger';
+      span.className = 'badge ' + cls;
+      span.textContent = `${s.step || s.remedy || 'step'}: ${status}`;
+      span.title = JSON.stringify(s);
+      box.appendChild(span);
+    });
+  }
+
+  function deleteAnalysis(id) {
+    jsonFetch(`/rasp/analyses/${id}`, { method: 'DELETE' }).then(({ data }) => {
+      if (!data.success) { showFeedback(data.error || 'Gagal menghapus', 'danger'); return; }
+      showFeedback(`Analisis ${id} dihapus (${Math.round((data.freed_bytes || 0) / 1048576)} MB).`, 'success');
+      if (state.analysisId === id) resetAll();
+      loadHistory();
+    }).catch((err) => showFeedback('Error: ' + err.message, 'danger'));
+  }
+
+  function resetAll() {
+    state = {
+      analysisId: null, target: null, package: null, layers: [], weakLayers: [],
+      findings: {}, scripts: {}, selected: [], coverage: [], ai: null, gap: null,
+    };
+    results.classList.add('d-none');
+    empty.classList.remove('d-none');
+    resetDownstream();
+    setStep(1);
   }
 
   runBtn.addEventListener('click', () => {
@@ -721,4 +779,24 @@
   setStep(1);
   loadHistory();
   $('raspRefreshHistory').addEventListener('click', loadHistory);
+  $('raspPruneBtn').addEventListener('click', () => {
+    const btn = $('raspPruneBtn');
+    btn.disabled = true;
+    jsonFetch('/rasp/analyses/prune', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ keep: 3 }),
+    }).then(({ data }) => {
+      if (!data.success) { showFeedback(data.error || 'Prune gagal', 'danger'); return; }
+      showFeedback(`Prune selesai: ${(data.removed || []).length} analisis dihapus, ${Math.round((data.freed_bytes || 0) / 1048576)} MB dibebaskan.`, 'success');
+      if ((data.removed || []).includes(state.analysisId)) resetAll();
+      loadHistory();
+    }).catch((err) => showFeedback('Error: ' + err.message, 'danger'))
+      .finally(() => { btn.disabled = false; });
+  });
+  $('raspStopBtn').addEventListener('click', () => {
+    jsonFetch('/rasp/stop', { method: 'POST' }).then(({ data }) => {
+      showFeedback(data.was_running ? 'Proses Frida dihentikan.' : 'Tidak ada proses yang berjalan.', 'info');
+    }).catch((err) => showFeedback('Error: ' + err.message, 'danger'));
+  });
 })();

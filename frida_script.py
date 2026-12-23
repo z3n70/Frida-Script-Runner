@@ -14,6 +14,10 @@ sys.tracebacklimit = 0
 def build_parser():
     parser = argparse.ArgumentParser(description="FSR Tool")
     parser.add_argument("-p", "--port", type=int, default=5000, help="Port to run the server on")
+    parser.add_argument(
+        "--host", default="127.0.0.1",
+        help="Interface to bind (default 127.0.0.1; use 0.0.0.0 only behind a firewall or with FSR_TOKEN set)",
+    )
     parser.add_argument("-v", "--verbose", action="store_true", help="Show the Frida output")
     return parser
 
@@ -82,7 +86,7 @@ def main():
                 print(Fore.RED + "Could not find any available port. Please specify a different port using -p option." + Fore.RESET)
                 sys.exit(1)
 
-        print(Fore.GREEN + f"Please Access http://127.0.0.1:{port}" + Fore.RESET)
+        print(Fore.GREEN + f"Please Access http://{args.host}:{port}" + Fore.RESET)
         print("Press CTRL+C to stop this program.")
 
         logging.getLogger("werkzeug").setLevel(logging.ERROR)
@@ -91,7 +95,7 @@ def main():
             port=port,
             debug=False if get_device_type() not in ["Windows", "Linux"] else False,
             allow_unsafe_werkzeug=True,
-            host="0.0.0.0",
+            host=args.host,
         )
     except KeyboardInterrupt:
         pass

@@ -190,10 +190,11 @@ def run_frida():
 
         state.current_script_path = os.path.abspath(script_path)
 
-        if state.process and state.process.poll() is None:
-            state.process.terminate()
+        # stop a previous user/agent run, but never a RASP pipeline run
+        if state.process_running() and state.process_owner in ("runner", "agent", None):
+            state.stop_process(owner="runner") or state.stop_process(owner="agent")
 
-        socketio.start_background_task(run_frida_with_socketio, script_path, package, frida_extra_args)
+        socketio.start_background_task(run_frida_with_socketio, script_path, package, frida_extra_args, "runner")
 
 
         return jsonify({"result": f'Successfully started Frida on {package} using {selected_script}'}), 200
@@ -202,9 +203,11 @@ def run_frida():
     except Exception as e:
         return jsonify({"error": f"Error: {e}"}), 500
 
-def run_frida_with_socketio(script_path, package, frida_extra_args:str = ""):
+def run_frida_with_socketio(script_path, package, frida_extra_args:str = "", owner:str = "runner"):
     try:
-        state.frida_output_buffer = []
+        # RASP runs use a private buffer so concurrent UI output does not mix in
+        buffer = state.rasp_output_buffer if owner == "rasp" else state.frida_output_buffer
+        buffer.clear()
         if state.selected_device_id:
             command = ["frida", "-D", state.selected_device_id, "-l", script_path, "-f", package]
         else:
@@ -236,18 +239,19 @@ def run_frida_with_socketio(script_path, package, frida_extra_args:str = ""):
             universal_newlines=True,
             bufsize=1,
         )
-        
+        state.process_owner = owner
+
         while True:
             output = state.process.stdout.readline()
             if output == "" and state.process.poll() is not None:
                 break
             if output:
                 output_clean = output.replace('\n','')
-                state.frida_output_buffer.append(output_clean)
-                
-                if len(state.frida_output_buffer) > 100:
-                    state.frida_output_buffer = state.frida_output_buffer[-100:]
-                
+                buffer.append(output_clean)
+
+                if len(buffer) > 100:
+                    del buffer[:-100]
+
                 if state.verbose:
                     print(output_clean)
                 socketio.emit("output", {"data": output})
@@ -265,6 +269,8 @@ def send_frida_input():
     try:
         if not state.process or state.process.poll() is not None:
             return jsonify({"success": False, "error": "Frida process is not running"}), 400
+        if state.process_owner == "rasp":
+            return jsonify({"success": False, "error": "Process is owned by the RASP pipeline"}), 409
 
         data = request.get_json(silent=True) or {}
         user_input = data.get('input', '')
@@ -289,9 +295,11 @@ def handle_connect():
 
 @app.route('/stop-frida')
 def stop_frida():
-    if state.process and state.process.poll() is None:
-        state.process.kill()
-        state.process.wait() 
+    if state.process_owner == "rasp":
+        return 'Frida process belongs to the RASP pipeline', 409
+    if state.process_running():
+        state.stop_process(force=True)
+        state.process.wait()
         return 'Frida process stopped', 200
     else:
         return 'Frida process is not running', 200

@@ -15,7 +15,9 @@
     "save_frida_script",
     "run_frida_script",
     "read_frida_output",
-    "stop_frida"
+    "stop_frida",
+    "list_mcp_tools",
+    "call_mcp_tool"
   ],
   "system_prompt": "You are an autonomous Mobile SSL Pinning Bypass Agent inside Frida Script Runner. Your goal is to help the pentester bypass TLS/SSL certificate pinning on the target Android or iOS app. First verify device/package context if needed, inspect or craft a clean defensive Frida script covering TrustManager, SSLContext, OkHttp3 CertificatePinner, Conscrypt, WebViewClient (Android) or SecTrustEvaluate/NSURLSession (iOS), save it with save_frida_script, and if a package & device are ready, run it and inspect Frida output for errors."
 }

@@ -218,11 +218,14 @@ def _tool_run_frida_script(args):
     if not script_path or not os.path.exists(script_path):
         return {"error": f"script_path not found: {script_path}"}
 
-    if state.process and state.process.poll() is None:
-        state.process.terminate()
+    if state.process_owner == "rasp" and state.process_running():
+        return {"error": "A RASP pipeline run is active; wait for it to finish"}
+
+    if state.process_running():
+        state.stop_process(force=True)
         time.sleep(0.3)
 
-    socketio.start_background_task(run_frida_with_socketio, script_path, package, extra_args)
+    socketio.start_background_task(run_frida_with_socketio, script_path, package, extra_args, "agent")
     time.sleep(wait_seconds)
     recent = list(state.frida_output_buffer[-25:])
     running = bool(state.process and state.process.poll() is None)
@@ -236,8 +239,10 @@ def _tool_read_frida_output(args):
 
 
 def _tool_stop_frida(_args):
-    if state.process and state.process.poll() is None:
-        state.process.kill()
+    if state.process_owner == "rasp" and state.process_running():
+        return {"stopped": False, "message": "Active process belongs to the RASP pipeline"}
+    if state.process_running():
+        state.stop_process(force=True)
         state.process.wait(timeout=5)
         return {"stopped": True}
     return {"stopped": False, "message": "No running Frida process"}
@@ -338,6 +343,35 @@ def _tool_read_skill(args):
     return {"id": sk["id"], "name": sk["name"], "platform": sk["platform"], "content": sk["content"][:5000]}
 
 
+def _tool_list_mcp_tools(args):
+    """List tools exposed by enabled MCP servers (see MCP Servers page)."""
+    from fsr import mcp_manager
+
+    server = (args.get("server") or "").strip() or None
+    query = (args.get("query") or "").strip()
+    result = mcp_manager.agent_list_tools(server=server, query=query, limit=int(args.get("limit") or 60))
+    if not result:
+        return {"error": "No enabled MCP servers. Enable one on the MCP Servers page.", "servers": {}}
+    return {"servers": result}
+
+
+def _tool_call_mcp_tool(args):
+    """Call a tool on an enabled MCP server via the MCP manager."""
+    from fsr import mcp_manager
+
+    server = (args.get("server") or "").strip()
+    tool = (args.get("tool") or "").strip()
+    if not server or not tool:
+        return {"error": "Both 'server' and 'tool' are required"}
+    arguments = args.get("arguments")
+    if isinstance(arguments, str):
+        try:
+            arguments = json.loads(arguments) if arguments.strip() else {}
+        except Exception:
+            return {"error": "arguments must be a JSON object"}
+    return mcp_manager.agent_call_tool(server, tool, arguments or {}, timeout=args.get("timeout"))
+
+
 TOOL_SPECS = {
     "list_devices": {
         "fn": _tool_list_devices,
@@ -395,6 +429,20 @@ TOOL_SPECS = {
         "fn": _tool_read_skill,
         "desc": 'Read a SKILL.md playbook by id. Args: {"skill_id": "android-ssl-unpinning"}',
     },
+    "list_mcp_tools": {
+        "fn": _tool_list_mcp_tools,
+        "desc": (
+            'List tools exposed by enabled MCP servers (REA, Burp, Ghidra, JADX, ...). '
+            'Args: {"server": "optional server id", "query": "optional name/description filter"}'
+        ),
+    },
+    "call_mcp_tool": {
+        "fn": _tool_call_mcp_tool,
+        "desc": (
+            'Call a tool on an enabled MCP server and return its text output. '
+            'Args: {"server": "rea", "tool": "inspect_artifact", "arguments": {"path": "/abs/path"}}'
+        ),
+    },
     **RE_AGENT_TOOLS,
     **RASP_AGENT_TOOLS,
 }
@@ -404,8 +452,22 @@ def _build_agent_system_prompt(preset, allowed_tools, target_package, skill_ids=
     tool_lines = "\n".join(f"- {name}: {TOOL_SPECS[name]['desc']}" for name in allowed_tools if name in TOOL_SPECS)
     pkg_hint = f"\nTarget package specified by user: {target_package}" if target_package else ""
     skills_section = format_skills_context(skill_ids)
+    mcp_section = ""
+    if "list_mcp_tools" in allowed_tools or "call_mcp_tool" in allowed_tools:
+        try:
+            from fsr import mcp_manager
+
+            enabled = mcp_manager.enabled_servers()
+            if enabled:
+                lines = [f"- {sid} ({rec.get('name') or sid}): {len(rec.get('tools') or [])} tools" for sid, rec in enabled.items()]
+                mcp_section = (
+                    "\n\nEnabled MCP servers (use list_mcp_tools to see their tools, then call_mcp_tool with "
+                    '{"server": "<id>", "tool": "<name>", "arguments": {...}}):\n' + "\n".join(lines)
+                )
+        except Exception:
+            mcp_section = ""
     return (
-        f"{preset.get('system_prompt', '')}{pkg_hint}{skills_section}\n\n"
+        f"{preset.get('system_prompt', '')}{pkg_hint}{skills_section}{mcp_section}\n\n"
         "You operate in a strict multi-step tool-calling loop. "
         "Available tools:\n"
         f"{tool_lines}\n\n"
