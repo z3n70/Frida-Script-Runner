@@ -1,4 +1,4 @@
-{% set css_version = 'obs-20261224-1' %}
+{% set css_version = 'obs-20261224-2' %}
 <!DOCTYPE html>
 <html lang="en" data-theme="dark" data-bs-theme="dark">
 
@@ -11,7 +11,13 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <script>
         (function () {
-            var saved = localStorage.getItem('fsr.theme');
+            var saved;
+            try {
+                saved = localStorage.getItem('fsr.theme');
+                if (localStorage.getItem('fsr.sidebar') === 'compact') {
+                    document.documentElement.dataset.sidebar = 'compact';
+                }
+            } catch { /* Use defaults if browser storage is unavailable. */ }
             var theme = (saved === 'light' || saved === 'dark') ? saved : 'dark';
             document.documentElement.setAttribute('data-theme', theme);
             document.documentElement.setAttribute('data-bs-theme', theme);
@@ -45,6 +51,8 @@
                     class="me-2">
                 <span>Frida Script Runner</span>
             </a>
+            <button id="railToggle" type="button" aria-controls="fsrNavbar" aria-label="Compact sidebar"
+                class="btn btn-sm obs-rail-toggle"><i class="bi bi-layout-sidebar" aria-hidden="true"></i></button>
             <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#fsrNavbar"
                 aria-controls="fsrNavbar" aria-expanded="false" aria-label="Toggle navigation">
                 <span class="navbar-toggler-icon"></span>
@@ -54,17 +62,17 @@
                     {% for group, links in sidebar_groups %}
                     <li class="obs-section">{{ group }}</li>
                     {% for endpoint, icon, label in links %}
-                    <li class="nav-item">
+                    <li class="nav-item" title="{{ label }}">
                         <a class="nav-link{% if request.endpoint == endpoint %} active{% endif %}" {% if
                             request.endpoint==endpoint %}aria-current="page" {% endif %} href="{{ url_for(endpoint) }}">
-                            <i class="bi bi-{{ icon }}" aria-hidden="true"></i> {{ label }}
+                            <i class="bi bi-{{ icon }}" aria-hidden="true"></i> <span class="obs-link-text">{{ label }}</span>
                         </a>
                     </li>
                     {% endfor %}
                     {% endfor %}
                 </ul>
                 <div class="obs-rail-footer">
-                    <button type="button" class="obs-cmd-trigger" id="obsCmdTrigger" title="Quick jump (Ctrl/Cmd + K)">
+                    <button type="button" class="obs-cmd-trigger" id="obsCmdTrigger" aria-label="Quick jump" title="Quick jump (Ctrl/Cmd + K)">
                         <i class="bi bi-search" aria-hidden="true"></i>
                         <span>Quick jump...</span>
                         <kbd>⌘K</kbd>
@@ -146,6 +154,37 @@
     </div>
 
     <script src="{{ url_for('static', filename='js/shell.js', v=css_version) }}"></script>
+    <script>
+        (() => {
+            const root = document.documentElement;
+            const rail = document.querySelector('.obs-nav');
+            const toggle = document.getElementById('railToggle');
+            const desktop = matchMedia('(min-width: 992px)');
+            function syncButton() {
+                const compact = root.dataset.sidebar === 'compact';
+                toggle.setAttribute('aria-pressed', String(compact));
+                toggle.title = compact ? 'Expand sidebar' : 'Collapse sidebar';
+            }
+            syncButton();
+            toggle.addEventListener('click', () => {
+                const mode = root.dataset.sidebar === 'compact' ? 'full' : 'compact';
+                root.dataset.sidebar = mode;
+                syncButton();
+                try { localStorage.setItem('fsr.sidebar', mode); } catch {}
+                window.dispatchEvent(new Event('resize'));
+            });
+            window.addEventListener('pagehide', () => {
+                if (!desktop.matches) return;
+                try { sessionStorage.setItem('fsr.railScroll', String(rail.scrollTop)); } catch {}
+            });
+            window.addEventListener('pageshow', () => {
+                if (!desktop.matches) return;
+                try { rail.scrollTop = Number(sessionStorage.getItem('fsr.railScroll')) || 0; } catch {}
+                const active = rail.querySelector('[aria-current="page"]');
+                if (active) active.scrollIntoView({ block: 'nearest' });
+            });
+        })();
+    </script>
 </body>
 
 </html>
