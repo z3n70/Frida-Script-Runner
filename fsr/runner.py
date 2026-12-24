@@ -206,7 +206,12 @@ def run_frida():
 def run_frida_with_socketio(script_path, package, frida_extra_args:str = "", owner:str = "runner"):
     try:
         # RASP runs use a private buffer so concurrent UI output does not mix in
-        buffer = state.rasp_output_buffer if owner == "rasp" else state.frida_output_buffer
+        if owner == "rasp":
+            buffer = state.rasp_output_buffer
+        elif owner == "pentest":
+            buffer = state.pentest_output_buffer
+        else:
+            buffer = state.frida_output_buffer
         buffer.clear()
         if state.selected_device_id:
             command = ["frida", "-D", state.selected_device_id, "-l", script_path, "-f", package]

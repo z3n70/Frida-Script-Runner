@@ -22,6 +22,7 @@ process = None
 process_owner = None  # "runner" | "rasp" | "agent" - who owns the active process
 frida_output_buffer = []
 rasp_output_buffer = []  # isolated buffer for RASP runs (not shared with the UI)
+pentest_output_buffer = []  # isolated buffer for the pentest bypass capture session
 current_script_path = None
 last_frida_command = None
 process_input_lock = threading.Lock()

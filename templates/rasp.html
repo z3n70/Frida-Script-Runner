@@ -251,6 +251,34 @@
             <pre class="bg-body-tertiary border rounded p-2 small mb-0" id="raspRunOutput"
                  style="min-height: 80px; max-height: 26vh; overflow:auto;"></pre>
           </div>
+
+          <div id="raspGatePanel" class="border rounded p-2 d-none">
+            <div id="raspCaptureLive" class="alert alert-success py-2 px-3 mb-2 small d-none"></div>
+            <div class="d-flex align-items-center flex-wrap gap-2">
+              <span class="text-uppercase small text-muted fw-semibold">Gate verifikasi bypass</span>
+              <span class="badge" id="raspGateStatus">-</span>
+              <span class="small text-muted" id="raspGateMeta"></span>
+              <button type="button" class="btn btn-sm btn-success py-0 px-2 ms-auto" id="raspGateProceedBtn" disabled
+                      title="Buat task Mobile Pentest dan mulai capture traffic setelah gate lulus">
+                <i class="bi bi-broadcast me-1"></i> Lanjut Mobile Pentest + capture traffic
+              </button>
+            </div>
+            <div class="small mt-1" id="raspGateReason"></div>
+            <div class="d-flex flex-wrap gap-1 mt-1" id="raspGateChips"></div>
+            <pre class="bg-body-tertiary border rounded p-2 small mt-1 mb-0 d-none" id="raspGateProof"
+                 style="max-height: 18vh; overflow:auto;"></pre>
+            <div class="d-flex flex-wrap gap-2 align-items-center mt-2">
+              <input type="text" class="form-control form-control-sm" id="raspGateScope" style="max-width: 260px;"
+                     placeholder="Scope host (pisah koma, opsional)">
+              <select class="form-select form-select-sm" id="raspGateApproval" style="max-width: 200px;">
+                <option value="auto" selected>Approval otomatis</option>
+                <option value="manual">Approval manual</option>
+              </select>
+              <a href="/pentest" class="btn btn-sm btn-outline-primary py-0 px-2">
+                <i class="bi bi-diagram-3 me-1"></i> Buka Mobile Pentest
+              </a>
+            </div>
+          </div>
         </div>
       </div>
     </div>

@@ -204,6 +204,9 @@
     aiLayers.innerHTML = '';
     $('raspRunPanel').classList.add('d-none');
     $('raspRunOutput').textContent = '';
+    state.gate = null;
+    $('raspGatePanel').classList.add('d-none');
+    $('raspGateProceedBtn').disabled = true;
   }
 
   function renderPreflight(pre) {
@@ -312,6 +315,9 @@
         autoPickScripts();
       }
 
+      if ((a.last_run || {}).gate) renderGate((a.last_run || {}).gate);
+      else if (a.gate) renderGate(a.gate);
+      else $('raspGatePanel').classList.add('d-none');
       const bypass = a.bypass || {};
       if (bypass.bundle_name) {
         bundleMeta.textContent = `${bypass.bundle_name} · ${state.selected.length} script`;
@@ -323,7 +329,9 @@
         renderAi({ ai: state.ai, coverage: state.coverage, degraded: (a.match || {}).degraded });
       }
       if ((a.last_run || {}).output) {
-        renderRun(a.last_run);
+        renderRun(Object.assign({}, a.last_run, { gate: a.gate || (a.last_run || {}).gate }));
+      } else if (a.gate) {
+        renderGate(a.gate);
       }
       setStep(bypass.bundle_name ? 5 : 2);
     }).catch((err) => showFeedback('Error: ' + err.message, 'danger'));
@@ -631,10 +639,117 @@
     if (data.coverage) { state.coverage = data.coverage; renderCoverage(); }
   }
 
+  function renderGate(gate) {
+    const box = $('raspGatePanel');
+    if (!box) return;
+    if (!gate || typeof gate !== 'object') { box.classList.add('d-none'); return; }
+    box.classList.remove('d-none');
+    state.gate = gate;
+    const passed = !!gate.passed;
+    const status = $('raspGateStatus');
+    status.textContent = passed ? 'LULUS' : 'GAGAL';
+    status.className = 'badge ' + (passed ? 'text-bg-success' : 'text-bg-danger');
+    $('raspGateMeta').textContent = [
+      gate.analysis_id ? 'analisis ' + gate.analysis_id : null,
+      gate.evidence_level || null,
+      'hooks ' + (gate.hooks || 0),
+      'hits ' + (gate.hits || 0),
+      'skips ' + (gate.skips || 0),
+    ].filter(Boolean).join(' · ');
+    $('raspGateReason').textContent = gate.reason || '';
+    $('raspGateReason').className = 'small mt-1 ' + (passed ? 'text-success' : 'text-danger');
+    const chips = $('raspGateChips');
+    chips.innerHTML = '';
+    const addChip = (label, cls, title) => {
+      const span = document.createElement('span');
+      span.className = 'badge ' + cls;
+      span.textContent = label;
+      if (title) span.title = title;
+      chips.appendChild(span);
+    };
+    const expected = gate.layers_expected || [];
+    const hooked = new Set(gate.layers_hooked || []);
+    const hit = new Set(gate.layers_hit || []);
+    expected.forEach((l) => {
+      if (hit.has(l)) addChip(l + ' · hit', 'text-bg-success', 'Layer di-hook dan check-nya terpanggil saat runtime');
+      else if (hooked.has(l)) addChip(l + ' · hook', 'text-bg-primary', 'Hook terpasang; check belum terpanggil');
+      else addChip(l + ' · missing', 'text-bg-danger', 'Tidak ada hook/hit untuk layer ini');
+    });
+    const post = gate.post_launch || {};
+    if (post.checked) {
+      addChip(post.alive ? 'process alive' : 'process dead', post.alive ? 'text-bg-success' : 'text-bg-danger');
+    }
+    const proofBox = $('raspGateProof');
+    const proof = gate.proof || [];
+    proofBox.classList.toggle('d-none', !proof.length);
+    proofBox.textContent = proof.join('\n');
+    const btn = $('raspGateProceedBtn');
+    btn.disabled = !passed;
+    btn.title = passed
+      ? 'Buat task Mobile Pentest dan mulai capture traffic'
+      : 'Gate belum lulus: perbaiki bypass lalu run ulang';
+  }
+
+  function proceedToPentest() {
+    if (!state.gate || !state.gate.passed) {
+      showFeedback('Gate bypass belum lulus; selesaikan bypass dan run ulang dulu.', 'warning');
+      return;
+    }
+    const btn = $('raspGateProceedBtn');
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Menyiapkan...';
+    const scope = ($('raspGateScope').value || '').split(/[,\n]/).map((s) => s.trim()).filter(Boolean);
+    jsonFetch('/api/pentest/tasks/from-rasp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        analysis_id: state.analysisId,
+        package: state.package || state.target || '',
+        traffic: true,
+        rasp_bypass: true,
+        scope,
+        approval_mode: $('raspGateApproval').value || 'auto',
+        auto_start: true,
+      }),
+    }).then(({ data }) => {
+      if (!data.success) {
+        showFeedback(data.error || 'Gagal membuat task Mobile Pentest', 'danger');
+        if (data.gate) renderGate(data.gate);
+        btn.disabled = false;
+        btn.innerHTML = '<i class="bi bi-broadcast me-1"></i> Lanjut Mobile Pentest + capture traffic';
+        return;
+      }
+      showFeedback('Task Mobile Pentest ' + data.task.id + ' dibuat dan dijalankan; traffic capture aktif setelah gate terverifikasi.', 'success');
+      const live = $('raspCaptureLive');
+      if (live) {
+        const s = data.session || {};
+        const proxy = (data.capture && data.capture.proxy) || s.proxy || {};
+        const ca = (data.capture && data.capture.ca) || s.ca || {};
+        live.classList.remove('d-none');
+        live.innerHTML = `<div class="d-flex flex-wrap align-items-center gap-2">
+            <span class="badge text-bg-success">Capture live</span>
+            <span>Task <a href="/pentest?task=${encodeURIComponent(data.task.id)}" class="fw-semibold">${esc(data.task.id)}</a></span>
+            <span>bypass <code>${esc(s.script || '-')}</code> ${s.alive ? 'hidup' : 'mati'}</span>
+            <span>proxy <code>${esc((proxy.host || '-') + ':' + (proxy.port || '-'))}</code> ${esc(proxy.routing || '')}</span>
+            <span>CA ${ca.installed ? 'terpasang' : (ca.needed ? 'gagal dipasang' : 'sudah ada')}</span>
+            <a class="btn btn-sm btn-primary py-0 px-2 ms-auto" href="/pentest?task=${encodeURIComponent(data.task.id)}">Buka Mobile Pentest</a>
+          </div>
+          <div class="mt-1">Semua request dari aplikasi yang sudah di-bypass direkam ke task ini; halaman Mobile Pentest terbuka otomatis.</div>`;
+      }
+      const target = '/pentest?task=' + encodeURIComponent(data.task.id);
+      setTimeout(() => { window.location.href = target; }, 1800);
+    }).catch((err) => {
+      showFeedback('Error: ' + err.message, 'danger');
+      btn.disabled = false;
+      btn.innerHTML = '<i class="bi bi-broadcast me-1"></i> Lanjut Mobile Pentest + capture traffic';
+    });
+  }
+
   function renderRun(data) {
     const panel = $('raspRunPanel');
     const out = $('raspRunOutput');
     panel.classList.remove('d-none');
+    if (data.gate) renderGate(data.gate);
     const report = data.report || {};
     const v = report.verdict || 'unknown';
     $('raspRunVerdict').textContent = v;
@@ -759,6 +874,7 @@
         gap: data.gap_script || null,
       };
       clearFeedback();
+      if (data.gate) renderGate(data.gate);
       if (data.run && data.run.success) renderRun(data.run);
       else if (data.run) showFeedback(data.run.error || 'Pipeline selesai tanpa run.', 'warning');
       if (data.verdict || data.ai) {
@@ -794,6 +910,7 @@
     }).catch((err) => showFeedback('Error: ' + err.message, 'danger'))
       .finally(() => { btn.disabled = false; });
   });
+  $('raspGateProceedBtn').addEventListener('click', proceedToPentest);
   $('raspStopBtn').addEventListener('click', () => {
     jsonFetch('/rasp/stop', { method: 'POST' }).then(({ data }) => {
       showFeedback(data.was_running ? 'Proses Frida dihentikan.' : 'Tidak ada proses yang berjalan.', 'info');

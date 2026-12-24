@@ -39,6 +39,108 @@ class RuntimeReportTests(unittest.TestCase):
         self.assertFalse(rep["loaded"])
 
 
+class GateVerdictTests(unittest.TestCase):
+    def _analysis(self, layers=("Root / Tamper",)):
+        return {"id": "gate123456", "target": "com.test", "package": "com.test", "layers": list(layers)}
+
+    def _run(self, lines, alive=True, crash_lines=None):
+        return {
+            "early_output": lines, "output": lines,
+            "report": R._runtime_report(lines),
+            "post_launch": {"checked": True, "alive": alive, "pids": ["123"] if alive else [],
+                            "crash_lines": crash_lines or []},
+        }
+
+    def test_passed_with_hooks_and_hits(self):
+        lines = [
+            "[RASP-BUNDLE] loaded 1 bypass script(s)",
+            "[RASP-BYPASS] hook Root / Tamper :: RootBeer",
+            "[RASP-BYPASS] hit Root / Tamper :: RootBeer.isRooted() -> false",
+            "[RASP-BYPASS] summary hooks=5 skips=1 hits=3 layers=Root / Tamper=4",
+        ]
+        gate = R._gate_verdict(self._analysis(), self._run(lines))
+        self.assertTrue(gate["passed"])
+        self.assertEqual(gate["status"], "passed")
+        self.assertEqual(gate["hooks"], 5)
+        self.assertEqual(gate["hits"], 3)
+        self.assertEqual(gate["skips"], 1)
+        self.assertEqual(gate["evidence_level"], "runtime-hits")
+        self.assertEqual(gate["layers_hooked"], ["Root / Tamper"])
+        self.assertIn("RootBeer.isRooted() -> false", "\n".join(gate["proof"]))
+        self.assertEqual(gate["next"], "mobile_pentest")
+        self.assertTrue(gate["traffic_capture"]["ready"])
+
+    def test_armed_with_hooks_only_passes(self):
+        lines = [
+            "[RASP-BUNDLE] loaded 1 bypass script(s)",
+            "[RASP-BYPASS] hook Root / Tamper :: SystemProperties.get",
+            "[RASP-BYPASS] summary hooks=2 skips=0 hits=0 layers=Root / Tamper=2",
+        ]
+        gate = R._gate_verdict(self._analysis(), self._run(lines))
+        self.assertTrue(gate["passed"])
+        self.assertEqual(gate["evidence_level"], "runtime-hooks")
+
+    def test_failed_on_missing_layer_evidence(self):
+        lines = [
+            "[RASP-BUNDLE] loaded 1 bypass script(s)",
+            "[RASP-BYPASS] hook Root / Tamper :: SystemProperties.get",
+            "[RASP-BYPASS] summary hooks=2 skips=0 hits=0 layers=Root / Tamper=2",
+        ]
+        gate = R._gate_verdict(self._analysis(["Root / Tamper", "Emulator"]), self._run(lines))
+        self.assertFalse(gate["passed"])
+        self.assertEqual(gate["layers_missing"], ["Emulator"])
+        self.assertIn("Emulator", gate["reason"])
+
+    def test_failed_without_markers(self):
+        lines = ["[RASP-BUNDLE] loaded 1 bypass script(s)"]
+        gate = R._gate_verdict(self._analysis(), self._run(lines))
+        self.assertFalse(gate["passed"])
+        self.assertIn("no [RASP-BYPASS] evidence markers", gate["reason"])
+
+    def test_failed_on_crash_or_dead_process(self):
+        crash = [
+            "[RASP-BUNDLE] loaded 1 bypass script(s)",
+            "[RASP-BYPASS] hit Root / Tamper :: RootBeer.isRooted() -> false",
+            "Process crashed: Bad access due to invalid address",
+            "signal 11 (SIGSEGV)",
+            "[RASP-BYPASS] summary hooks=1 skips=0 hits=1 layers=Root / Tamper=1",
+        ]
+        gate = R._gate_verdict(self._analysis(), self._run(crash, alive=False, crash_lines=["FATAL EXCEPTION: main"]))
+        self.assertFalse(gate["passed"])
+        self.assertEqual(gate["verdict"], "crashed")
+        self.assertIn("crashed", gate["reason"])
+        self.assertIn("not alive", gate["reason"])
+        lines = ["[RASP-BUNDLE] loaded 1 bypass script(s)",
+                 "[RASP-BYPASS] hook Root / Tamper :: x",
+                 "[RASP-BYPASS] summary hooks=1 skips=0 hits=0 layers=Root / Tamper=1"]
+        dead = R._gate_verdict(self._analysis(), self._run(lines, alive=False))
+        self.assertFalse(dead["passed"])
+        self.assertIn("not alive", dead["reason"])
+
+    def test_failed_on_script_error(self):
+        lines = [
+            "[RASP-BUNDLE] loaded 1 bypass script(s)",
+            "[RASP-BYPASS] hook Root / Tamper :: x",
+            "ReferenceError: foo is not defined",
+        ]
+        gate = R._gate_verdict(self._analysis(), self._run(lines))
+        self.assertFalse(gate["passed"])
+        self.assertIn("runtime errors", gate["reason"])
+
+    def test_parse_bypass_markers_counts(self):
+        bp = R._parse_bypass_markers([
+            "[RASP-BYPASS] hook Root / Tamper :: A",
+            "[RASP-BYPASS] hit Emulator :: B",
+            "[RASP-BYPASS] skip Debugger :: C: not found",
+            "[RASP-BYPASS] summary hooks=7 skips=2 hits=9 layers=Root / Tamper=3,Emulator=4",
+        ])
+        self.assertTrue(bp["present"])
+        self.assertEqual((bp["hooks"], bp["skips"], bp["hits"]), (7, 2, 9))
+        self.assertEqual(bp["layers_hooked"], ["Root / Tamper"])
+        self.assertEqual(bp["layers_hit"], ["Emulator"])
+        self.assertTrue(bp["summary"])
+
+
 class JsValidationTests(unittest.TestCase):
     def test_valid_js(self):
         ok, err = R._validate_js_syntax("function a(){ return 1; }")
@@ -130,7 +232,7 @@ class SelfVerifyTests(unittest.TestCase):
     def test_crash_reversed_order_is_enough(self):
         calls = []
 
-        def fake_exec(analysis, pkg, include_gaps=True, wait_seconds=6):
+        def fake_exec(analysis, pkg, include_gaps=True, wait_seconds=6, **kwargs):
             calls.append(list(analysis["bypass"]["scripts"]))
             if len(calls) == 1:
                 return {"success": True, "report": {"verdict": "crashed"}}
@@ -151,7 +253,7 @@ class SelfVerifyTests(unittest.TestCase):
             a["bypass"]["scripts"] = list(s)
             return {"success": True}
 
-        def fake_exec(analysis, pkg, include_gaps=True, wait_seconds=6):
+        def fake_exec(analysis, pkg, include_gaps=True, wait_seconds=6, **kwargs):
             calls.append(list(analysis["bypass"]["scripts"]))
             if analysis["bypass"]["scripts"] == ["rasp-bypass.js"]:
                 return {"success": True, "report": {"verdict": "ok"}}

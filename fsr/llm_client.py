@@ -173,7 +173,7 @@ def get_public_llm_config():
     return public
 
 
-def llm_chat(messages, system_prompt=None, provider=None, model=None, temperature=None, max_tokens=None):
+def llm_chat(messages, system_prompt=None, provider=None, model=None, temperature=None, max_tokens=None, timeout=None):
     """Send a chat completion request to the active or specified LLM provider.
 
     Returns dict: {"success": bool, "content": str, "provider": str, "model": str, "error": str?}
@@ -189,7 +189,7 @@ def llm_chat(messages, system_prompt=None, provider=None, model=None, temperatur
     api_key = _resolve_api_key(pid, pcfg)
     temp = cfg["temperature"] if temperature is None else float(temperature)
     tokens = cfg["max_tokens"] if max_tokens is None else int(max_tokens)
-    timeout = int(cfg.get("timeout", 90))
+    timeout = int(timeout if timeout is not None else cfg.get("timeout", 90))
     sys_prompt = cfg["system_prompt"] if system_prompt is None else system_prompt
 
     if PROVIDER_PRESETS[pid]["requires_key"] and not api_key:

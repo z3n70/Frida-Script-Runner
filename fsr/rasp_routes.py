@@ -101,10 +101,12 @@ FALSE_POSITIVE_PREFIXES = (
 )
 
 LAYER_SCRIPT_MAP = {
-    "Root / Tamper": ["root_bypass.js", "rootber.js", "root_beer.js", "root-bypass.js", "root.js", "root-ssl.js", "root-bypass-ssl.js"],
+    # rasp-bypass.js is the crash-safe universal script (root/RootBeer aware) and is
+    # always the canonical pick; legacy scripts remain available as manual fallbacks.
+    "Root / Tamper": ["rasp-bypass.js", "root_bypass.js", "rootber.js", "root_beer.js", "root-bypass.js", "root.js", "root-ssl.js", "root-bypass-ssl.js"],
     "Hooking / Instrumentation": ["rasp-bypass.js", "frida-rot.js"],
     "Debugger": ["rasp-bypass.js"],
-    "Emulator": ["anti-emulator.js", "emulator-bypass.js", "emulator-framgia-bypass.js"],
+    "Emulator": ["rasp-bypass.js", "anti-emulator.js", "emulator-bypass.js", "emulator-framgia-bypass.js"],
     "Integrity / Signature": ["rasp-bypass.js"],
 }
 
@@ -886,7 +888,7 @@ def _ai_cache_put(analysis, key, ai):
         pass
 
 
-def _ai_chat_with_retry(prompt, max_tokens=2500, attempts=9):
+def _ai_chat_with_retry(prompt, max_tokens=2500, attempts=4):
     """Gateways intermittently return an empty or non-JSON body (~30% here); retry.
 
     Returns ``(parsed_or_none, last_response, last_raw_content)``. Providers that
@@ -911,6 +913,7 @@ def _ai_chat_with_retry(prompt, max_tokens=2500, attempts=9):
             temperature=0.1 if idx % 2 == 0 else 0.3,
             max_tokens=max_tokens,
             provider=provider,
+            timeout=25,
         )
         content = (resp.get("content") or "").strip()
         if resp.get("success") and content:
@@ -1311,7 +1314,7 @@ def _do_build(analysis, scripts):
     return {**built, "coverage": coverage}
 
 
-def _self_verify(analysis, first_run, package, attempts=2, wait_seconds=6):
+def _self_verify(analysis, first_run, package, attempts=2, wait_seconds=6, trigger=None):
     """Autonomous repair when a run fails: reorder scripts, then fall back to re-match.
 
     Bundles that crash the target usually mean two hooks fight over the same native
@@ -1341,7 +1344,8 @@ def _self_verify(analysis, first_run, package, attempts=2, wait_seconds=6):
         reversed_scripts = list(reversed(scripts))
         built = _do_build(analysis, reversed_scripts)
         if built.get("success"):
-            run = _execute_bundle(analysis, package, include_gaps=True, wait_seconds=wait_seconds)
+            run = _execute_bundle(analysis, package, include_gaps=True, wait_seconds=wait_seconds,
+                                  post_check=True, trigger=trigger)
             if consider(run, {"remedy": "reverse_script_order", "order": reversed_scripts}):
                 run["self_verify"] = steps
                 return run, steps
@@ -1352,7 +1356,8 @@ def _self_verify(analysis, first_run, package, attempts=2, wait_seconds=6):
             built = _do_build(analysis, [name])
             if not built.get("success"):
                 continue
-            run = _execute_bundle(analysis, package, include_gaps=True, wait_seconds=wait_seconds)
+            run = _execute_bundle(analysis, package, include_gaps=True, wait_seconds=wait_seconds,
+                                  post_check=True, trigger=trigger)
             if consider(run, {"remedy": "single_script", "scripts": [name]}):
                 run["self_verify"] = steps
                 return run, steps
@@ -1370,7 +1375,8 @@ def _self_verify(analysis, first_run, package, attempts=2, wait_seconds=6):
             "degraded": bool(re_match.get("degraded")),
             "gap": (re_match.get("gap_script") or {}).get("name"),
         }
-        run = _execute_bundle(analysis, package, include_gaps=True, wait_seconds=wait_seconds)
+        run = _execute_bundle(analysis, package, include_gaps=True, wait_seconds=wait_seconds,
+                              post_check=True, trigger=trigger)
         if consider(run, detail):
             run["self_verify"] = steps
             return run, steps
@@ -1378,13 +1384,13 @@ def _self_verify(analysis, first_run, package, attempts=2, wait_seconds=6):
     return best_run, steps
 
 
-def _run_pipeline(package=None, apk_path=None, engine="native", abi="arm64-v8a", scripts=None, do_run=True, wait_seconds=6):
+def _run_pipeline(package=None, apk_path=None, engine="native", abi="arm64-v8a", scripts=None, do_run=True, wait_seconds=6, trigger=None):
     """End-to-end RASP triage: acquire -> detect -> analyze -> bypass -> match -> run."""
     with _RUN_LOCK:
-        return _run_pipeline_locked(package, apk_path, engine, abi, scripts, do_run, wait_seconds)
+        return _run_pipeline_locked(package, apk_path, engine, abi, scripts, do_run, wait_seconds, trigger=trigger)
 
 
-def _run_pipeline_locked(package=None, apk_path=None, engine="native", abi="arm64-v8a", scripts=None, do_run=True, wait_seconds=6):
+def _run_pipeline_locked(package=None, apk_path=None, engine="native", abi="arm64-v8a", scripts=None, do_run=True, wait_seconds=6, trigger=None):
     """Pipeline body; caller holds `_RUN_LOCK`."""
     steps = []
 
@@ -1486,6 +1492,7 @@ def _run_pipeline_locked(package=None, apk_path=None, engine="native", abi="arm6
 
     if not do_run:
         analysis["steps"] = steps
+        result["gate"] = _gate_verdict(analysis, {}, package)
         _save_analysis(analysis)
         result["run"] = None
         return result
@@ -1495,16 +1502,31 @@ def _run_pipeline_locked(package=None, apk_path=None, engine="native", abi="arm6
     if not pre["ready"]:
         step("run", "blocked", errors=pre["errors"])
         analysis["steps"] = steps
+        gate = _gate_verdict(analysis, {}, package)
+        gate["reason"] = "preflight blocked: " + "; ".join(pre["errors"])
+        analysis["gate"] = gate
         _save_analysis(analysis)
+        result["gate"] = gate
         result["run"] = {"success": False, "error": "; ".join(pre["errors"]), "preflight": pre}
         return result
 
-    run = _execute_bundle(analysis, package, include_gaps=True, wait_seconds=wait_seconds)
+    run = _execute_bundle(analysis, package, include_gaps=True, wait_seconds=wait_seconds, post_check=True, trigger=trigger)
     step("run", (run.get("report") or {}).get("verdict", "unknown"), included_gaps=run.get("included_gaps"))
-    if (run.get("report") or {}).get("verdict") != "ok":
-        run, verify_steps = _self_verify(analysis, run, package, wait_seconds=wait_seconds)
+    pending_gate = _gate_verdict(analysis, run, package)
+    if not pending_gate.get("passed"):
+        run, verify_steps = _self_verify(analysis, run, package, wait_seconds=wait_seconds, trigger=trigger)
         if verify_steps:
             step("self_verify", (run.get("report") or {}).get("verdict", "unknown"), attempts=len(verify_steps))
+    gate = _gate_verdict(analysis, run, package)
+    passed = bool(gate.get("passed"))
+    gate["traffic_capture"] = {"ready": passed, "auto_start": passed}
+    analysis["gate"] = gate
+    if run and isinstance(run, dict):
+        run["gate"] = gate
+    step("gate", gate.get("status", "failed"), passed=gate.get("passed"), hooks=gate.get("hooks"),
+         hits=gate.get("hits"), evidence=gate.get("evidence_level"))
+    result["gate"] = gate
+    result["passed"] = bool(gate.get("passed"))
     result["run"] = run
     result["steps"] = steps
     analysis["steps"] = steps
@@ -1524,6 +1546,14 @@ def rasp_auto():
         do_run_raw = payload.get("do_run", request.form.get("do_run", True))
         do_run = str(do_run_raw).lower() not in ("false", "0", "no")
         wait_seconds = int(payload.get("wait_seconds", request.form.get("wait_seconds", 6)))
+        trigger = payload.get("trigger") if isinstance(payload.get("trigger"), dict) else None
+        if trigger is None and request.form.get("trigger"):
+            try:
+                parsed_trigger = json.loads(request.form.get("trigger"))
+                if isinstance(parsed_trigger, dict):
+                    trigger = parsed_trigger
+            except Exception:
+                trigger = None
         apk_path = None
 
         if "apkFile" in request.files and request.files["apkFile"].filename:
@@ -1542,6 +1572,7 @@ def rasp_auto():
             scripts=scripts,
             do_run=do_run,
             wait_seconds=wait_seconds,
+            trigger=trigger,
         )
         status = 200 if result.get("success") else 500
         return jsonify(result), status
@@ -1804,12 +1835,70 @@ RUNTIME_MARKERS = (
 )
 
 
+def _parse_bypass_markers(lines):
+    """Parse the [RASP-BYPASS] evidence contract emitted by rasp-bypass.js."""
+    hook_lines, hit_lines, skip_lines = [], [], []
+    seen_hooks, seen_hits = set(), set()
+    layers_hooked, layers_hit = set(), set()
+    summary = None
+    for raw in lines or []:
+        line = str(raw or "")
+        if "[RASP-BYPASS]" not in line:
+            continue
+        m = re.search(r"\[RASP-BYPASS\] hook\s+(.+?)\s+::\s+(.+)$", line)
+        if m:
+            text = line[m.start():][:240]
+            layers_hooked.add(m.group(1).strip())
+            if text not in seen_hooks:
+                seen_hooks.add(text)
+                hook_lines.append(text)
+            continue
+        m = re.search(r"\[RASP-BYPASS\] hit\s+(.+?)\s+::\s+(.+)$", line)
+        if m:
+            text = line[m.start():][:240]
+            layers_hit.add(m.group(1).strip())
+            if text not in seen_hits:
+                seen_hits.add(text)
+                hit_lines.append(text)
+            continue
+        m = re.search(r"\[RASP-BYPASS\] skip\s+(.+?)\s+::\s+(.+)$", line)
+        if m:
+            skip_lines.append(line[m.start():][:240])
+            continue
+        m = re.search(r"\[RASP-BYPASS\] summary hooks=(\d+)\s+skips=(\d+)\s+hits=(\d+)(?:\s+layers=([^\s]*))?(?:\s+hitlayers=([^\s]*))?", line)
+        if m:
+            summary = {"hooks": int(m.group(1)), "skips": int(m.group(2)), "hits": int(m.group(3))}
+            for l in (m.group(4) or "").split(","):
+                if "=" in l:
+                    layers_hooked.add(l.split("=", 1)[0].strip())
+            for l in (m.group(5) or "").split(","):
+                if "=" in l:
+                    layers_hit.add(l.split("=", 1)[0].strip())
+    # summary snapshots are emitted early; lines observed later may exceed the last snapshot
+    hooks = max(summary["hooks"] if summary else 0, len(hook_lines))
+    skips = max(summary["skips"] if summary else 0, len(skip_lines))
+    hits = max(summary["hits"] if summary else 0, len(hit_lines))
+    return {
+        "present": bool(hook_lines or hit_lines or skip_lines or summary),
+        "hook_lines": hook_lines[:40],
+        "hit_lines": hit_lines[:40],
+        "skip_lines": skip_lines[:20],
+        "hooks": hooks,
+        "hits": hits,
+        "skips": skips,
+        "layers_hooked": sorted(layers_hooked),
+        "layers_hit": sorted(layers_hit),
+        "summary": bool(summary),
+    }
+
 def _runtime_report(lines):
     """Classify a frida console capture so the pipeline knows whether hooks loaded."""
     text = "\n".join(lines or [])
     ok_markers = [l for l in (lines or []) if "[RASP-BUNDLE]" in l or "[RASP-GAP]" in l]
     crash = [l for l in (lines or []) if re.search(r"Process crashed|SIGSEGV|Fatal signal|SIGABRT|SIGILL|SIGBUS", l)]
-    failed = [l for l in (lines or []) if re.search(r"failed:|Script died|ReferenceError|TypeError|not found|unable to", l)]
+    # [RASP-BYPASS] skip lines are expected optional-hook misses, not bundle failures
+    scannable = [l for l in (lines or []) if "[RASP-BYPASS] skip" not in l]
+    failed = [l for l in scannable if re.search(r"failed:|Script died|ReferenceError|TypeError|not found|unable to", l)]
     errors = crash + failed
     attached = bool(re.search(r"Spawned|Attaching|Resumed|Loaded|frida|Process", text, re.I))
     if crash:
@@ -1827,6 +1916,102 @@ def _runtime_report(lines):
         "ok_lines": ok_markers[:12],
         "attached": attached,
         "verdict": verdict,
+        "bypass": _parse_bypass_markers(lines),
+    }
+
+def _gate_verdict(analysis, run, package=None):
+    """Turn a runtime capture into a verified gate decision for mobile pentest.
+
+    passed == True only when the bundle loaded without crash/errors, at least one
+    bypass hook is installed (when the script emits [RASP-BYPASS] markers), every
+    detected RASP layer has hook/hit evidence, and the target stayed alive after
+    launch. The gate is the single source of truth for continuing to traffic capture.
+    """
+    analysis = analysis or {}
+    run = run or {}
+    layers = list(analysis.get("layers") or [])
+    lines = []
+    for key in ("early_output", "recent_output", "output"):
+        for l in run.get(key) or []:
+            if l not in lines:
+                lines.append(l)
+    report = run.get("report") or (_runtime_report(lines) if lines else {})
+    verdict = report.get("verdict") or "unknown"
+    crashed = bool(report.get("crashed")) or verdict == "crashed"
+    errors = list(report.get("errors") or [])[:12]
+    bp = report.get("bypass") if isinstance(report.get("bypass"), dict) and report.get("bypass", {}).get("present") else None
+    if bp is None:
+        bp = _parse_bypass_markers(lines)
+    if not bp.get("present") and run.get("bypass"):
+        bp = run.get("bypass")
+    hooks, hits, skips = int(bp.get("hooks") or 0), int(bp.get("hits") or 0), int(bp.get("skips") or 0)
+    layers_hooked = set(bp.get("layers_hooked") or [])
+    layers_hit = set(bp.get("layers_hit") or [])
+    markers_present = bool(bp.get("present"))
+    missing = [l for l in layers if markers_present and l not in layers_hooked and l not in layers_hit]
+
+    post = run.get("post_launch") if isinstance(run.get("post_launch"), dict) else {}
+    alive = post.get("alive") if "alive" in post else None
+    crash_log = list(post.get("crash_lines") or [])[:8]
+
+    reasons = []
+    if not report:
+        reasons.append("no runtime report")
+    if crashed:
+        reasons.append("app or Frida session crashed")
+    elif verdict != "ok":
+        reasons.append(f"runtime verdict is {verdict}")
+    if errors:
+        reasons.append("runtime errors: " + " | ".join(str(e)[:120] for e in errors[:3]))
+    if markers_present and hooks < 1 and hits < 1:
+        reasons.append("no bypass hook evidence ([RASP-BYPASS] hook/hit = 0)")
+    if layers and not markers_present:
+        reasons.append("bundle emitted no [RASP-BYPASS] evidence markers for detected layers")
+    if missing:
+        reasons.append("detected layer(s) without hook/hit evidence: " + ", ".join(missing))
+    if crash_log:
+        reasons.append("target crash lines in logcat: " + crash_log[0][:160])
+    if alive is False:
+        reasons.append("target process is not alive after bypass launch")
+    passed = not reasons and verdict == "ok"
+
+    if hits > 0:
+        level = "runtime-hits"
+    elif hooks > 0:
+        level = "runtime-hooks"
+    elif report.get("loaded"):
+        level = "load-only"
+    else:
+        level = "none"
+    if passed and hits > 0:
+        reason = f"verified: {hooks} hook(s) installed, {hits} runtime check hit(s), 0 crash"
+    elif passed:
+        reason = f"armed: {hooks} hook(s) installed, no crash; no app check triggered yet"
+    else:
+        reason = "; ".join(reasons)
+
+    pkg = package or analysis.get("package") or analysis.get("target")
+    return {
+        "passed": bool(passed),
+        "status": "passed" if passed else "failed",
+        "verdict": verdict,
+        "evidence_level": level,
+        "reason": reason,
+        "analysis_id": analysis.get("id"),
+        "package": pkg,
+        "layers_expected": layers,
+        "layers_hooked": sorted(layers_hooked),
+        "layers_hit": sorted(layers_hit),
+        "layers_missing": missing,
+        "hooks": hooks,
+        "hits": hits,
+        "skips": skips,
+        "proof": (bp.get("hit_lines") or [])[:16] + (bp.get("hook_lines") or [])[:8],
+        "errors": (list(report.get("errors") or []) + crash_log)[:12],
+        "post_launch": post or None,
+        "next": "mobile_pentest" if passed else None,
+        "traffic_capture": {"ready": bool(passed), "auto_start": bool(passed)},
+        "at": time.time(),
     }
 
 
@@ -1852,7 +2037,13 @@ def _prune_run_files(max_age=300):
 
 
 def _absorb_output(captured, buf):
-    """Append new lines from the runner's sliding tail buffer, keeping the overlap."""
+    """Append new lines from the runner's sliding 100-line tail buffer.
+
+    The runner keeps only the last 100 lines, so once the stream is longer than
+    that, ``captured`` is no longer a prefix of ``buf``. Find the largest suffix
+    of ``captured`` that matches a prefix of ``buf``; if the stream already
+    rolled past it, resume right after the last captured line inside ``buf``.
+    """
     if not buf:
         return
     top = min(len(captured), len(buf))
@@ -1861,10 +2052,84 @@ def _absorb_output(captured, buf):
         if captured[-k:] == buf[:k]:
             overlap = k
             break
-    captured.extend(buf[overlap:])
+    if overlap:
+        captured.extend(buf[overlap:])
+        return
+    if not captured:
+        captured.extend(buf)
+        return
+    last = captured[-1]
+    for j in range(len(buf) - 1, -1, -1):
+        if buf[j] == last:
+            captured.extend(buf[j + 1:])
+            return
+    captured.extend(buf)
 
 
-def _execute_bundle(analysis, package, include_gaps=True, wait_seconds=6):
+def _adb_shell_raw(serial, command, timeout=8):
+    if not serial:
+        return ""
+    try:
+        out = subprocess.run(["adb", "-s", serial, "shell", command], capture_output=True, text=True, timeout=timeout)
+        return out.stdout or ""
+    except Exception:
+        return ""
+
+def _run_trigger(serial, trigger):
+    """Run an optional UI trigger while the bypassed app is alive (tap/swipe/key/text)."""
+    if not serial or not isinstance(trigger, dict):
+        return None
+    try:
+        delay = float(trigger.get("delay") or 0)
+    except Exception:
+        delay = 0.0
+    if delay > 0:
+        time.sleep(min(delay, 5.0))
+    action = (trigger.get("action") or "").lower()
+    if action == "tap":
+        return _adb_shell_raw(serial, f"input tap {int(trigger.get('x') or 0)} {int(trigger.get('y') or 0)}")
+    if action == "swipe":
+        return _adb_shell_raw(
+            serial,
+            f"input swipe {int(trigger.get('x1') or 0)} {int(trigger.get('y1') or 0)} "
+            f"{int(trigger.get('x2') or 0)} {int(trigger.get('y2') or 0)} {int(trigger.get('ms') or 300)}",
+        )
+    if action == "keyevent":
+        key = re.sub(r"[^A-Za-z0-9_]", "", str(trigger.get("key") or ""))[:40]
+        return _adb_shell_raw(serial, f"input keyevent {key}") if key else None
+    if action == "text":
+        text = str(trigger.get("text") or "")[:80].replace(" ", "%s")
+        text = re.sub(r"[^A-Za-z0-9_.\-%s]", "", text)
+        return _adb_shell_raw(serial, f"input text {text}") if text else None
+    return None
+
+def _post_launch_verify(serial, package):
+    """Confirm the target process is still alive and look for crash lines in logcat."""
+    out = {"checked": False, "alive": None, "pids": [], "crash_lines": [], "device": serial}
+    if not serial or not package:
+        return out
+    out["checked"] = True
+    pids_raw = _adb_shell_raw(serial, f"pidof {package}", timeout=6).strip()
+    pids = [p for p in pids_raw.split() if p.isdigit()]
+    out["pids"] = pids
+    out["alive"] = bool(pids)
+    log = _adb_shell_raw(serial, "logcat -d -t 250", timeout=10)
+    crash_rx = re.compile(r"FATAL EXCEPTION|Fatal signal|SIGSEGV|SIGABRT|SIGILL|SIGBUS|has died", re.I)
+    lines = log.splitlines()
+    hits = []
+    for i, line in enumerate(lines):
+        if not crash_rx.search(line):
+            continue
+        nxt = lines[i + 1] if i + 1 < len(lines) else ""
+        if package and package not in line and package not in nxt:
+            continue
+        hits.append(line[:240])
+        if nxt and package in nxt:
+            hits.append(nxt[:240])
+    out["crash_lines"] = hits[-8:]
+    return out
+
+def _execute_bundle(analysis, package, include_gaps=True, wait_seconds=6, post_check=False, trigger=None):
     """Write the bundle (+gap hooks) and run it, returning captured output."""
     bypass = analysis.get("bypass") or {}
     bundle_path = bypass.get("bundle_path")
@@ -1893,11 +2158,12 @@ def _execute_bundle(analysis, package, include_gaps=True, wait_seconds=6):
     with open(run_path, "w", encoding="utf-8") as f:
         f.write(content)
 
+    post = {"checked": False, "alive": None, "pids": [], "crash_lines": []}
     with _RUN_LOCK:
         # never kill a session owned by the Script Runner / agent; only replace our own
         if state.process_running():
-            if state.process_owner in (None, "rasp"):
-                state.stop_process(owner="rasp") or state.stop_process(owner=state.process_owner)
+            if state.process_owner in (None, "rasp", "pentest"):
+                state.stop_process(owner=state.process_owner, force=True)
                 time.sleep(0.4)
             else:
                 return {"success": False, "error": f"A {state.process_owner or 'UI'} Frida session is running; stop it first"}
@@ -1914,12 +2180,22 @@ def _execute_bundle(analysis, package, include_gaps=True, wait_seconds=6):
             # dump is longer than the runner's 100-line ring and the trigger line is early
             deadline = time.time() + max(1, min(20, int(wait_seconds)))
             captured = []
+            trigger_at = time.time() + min(2.0, max(0.6, wait_seconds * 0.35))
+            triggered = False
             while time.time() < deadline:
                 time.sleep(0.25)
                 _absorb_output(captured, list(state.rasp_output_buffer or []))
+                if trigger and not triggered and time.time() >= trigger_at:
+                    triggered = True
+                    try:
+                        _run_trigger(serial, trigger)
+                    except Exception:
+                        pass
                 if captured and state.process is not None and state.process.poll() is not None:
                     break
             _absorb_output(captured, list(state.rasp_output_buffer or []))
+            if post_check:
+                post = _post_launch_verify(serial, package)
         finally:
             state.selected_device_id = prev_device
             # the run was captured; free the device so the Script Runner works again
@@ -1927,18 +2203,29 @@ def _execute_bundle(analysis, package, include_gaps=True, wait_seconds=6):
     early = captured[:40]
     recent = captured[-60:]
     running = False  # the process is terminated after capture; device is free again
-    report = _runtime_report(early + recent)
+    report = _runtime_report(captured)
     analysis["last_run"] = {
         "package": package,
         "script": name,
+        "run_path": run_path,
         "included_gaps": included,
         "running": running,
         "output": recent,
         "early_output": early,
         "report": report,
+        "post_launch": post if post.get("checked") else None,
         "at": time.time(),
     }
+    analysis.setdefault("history", [])
+    if len(analysis["history"]) >= 10:
+        analysis["history"] = analysis["history"][-9:]
+    analysis["history"].append({
+        "script": name, "package": package, "verdict": report.get("verdict"),
+        "hooks": (report.get("bypass") or {}).get("hooks"), "hits": (report.get("bypass") or {}).get("hits"),
+        "post_alive": post.get("alive") if post.get("checked") else None, "at": time.time(),
+    })
     _save_analysis(analysis)
+    gate_run = {**analysis["last_run"], "report": report, "post_launch": post if post.get("checked") else None}
     return {
         "success": True,
         "package": package,
@@ -1948,6 +2235,8 @@ def _execute_bundle(analysis, package, include_gaps=True, wait_seconds=6):
         "recent_output": recent,
         "early_output": early,
         "report": report,
+        "post_launch": post if post.get("checked") else None,
+        "gate": _gate_verdict(analysis, gate_run, package),
         "message": "RASP bundle executed; output captured and the device was released",
     }
 
@@ -1963,6 +2252,7 @@ def rasp_run(analysis_id):
     package = (payload.get("package") or analysis.get("package") or analysis.get("target") or "").strip()
     include_gaps = bool(payload.get("include_gaps", True))
     wait_seconds = int(payload.get("wait_seconds", 6))
+    trigger = payload.get("trigger") if isinstance(payload.get("trigger"), dict) else None
     if not package:
         return jsonify({"success": False, "error": "package is required"}), 400
 
@@ -1970,10 +2260,17 @@ def rasp_run(analysis_id):
     if not pre["ready"]:
         return jsonify({"success": False, "error": "; ".join(pre["errors"]), "preflight": pre}), 400
 
-    result = _execute_bundle(analysis, package, include_gaps=include_gaps, wait_seconds=wait_seconds)
+    result = _execute_bundle(analysis, package, include_gaps=include_gaps, wait_seconds=wait_seconds,
+                             post_check=True, trigger=trigger)
     if not result.get("success"):
         return jsonify(result), 400
+    gate = result.get("gate") or _gate_verdict(analysis, result, package)
+    gate["traffic_capture"] = {"ready": bool(gate.get("passed")), "auto_start": bool(gate.get("passed"))}
+    analysis["gate"] = gate
+    result["gate"] = gate
+    result["passed"] = bool(gate.get("passed"))
     result["preflight"] = pre
+    _save_analysis(analysis)
     return jsonify(result)
 
 
@@ -2006,6 +2303,122 @@ def rasp_stop():
     if was_running:
         state.stop_process(owner="rasp", force=True)
     return jsonify({"success": True, "was_running": was_running})
+
+
+# ---------------------------------------------------------------- live bypass + traffic capture
+
+_BYPASS_SESSIONS = {}
+
+
+def _bundle_for_persistent_run(analysis, include_gaps=True):
+    """Same content as `_execute_bundle` (bundle + optional gap hooks), node-syntax-checked."""
+    bypass = analysis.get("bypass") or {}
+    bundle_path = bypass.get("bundle_path")
+    if not bundle_path or not os.path.exists(bundle_path):
+        return None, None, "Build the bypass bundle first"
+    content = open(bundle_path, "r", encoding="utf-8", errors="ignore").read()
+    gap_name = (analysis.get("match") or {}).get("gaps")
+    included = False
+    if include_gaps and gap_name:
+        gap_path = os.path.join(_artifact_dir(analysis["id"]), gap_name)
+        if os.path.exists(gap_path):
+            content += "\n\n" + open(gap_path, "r", encoding="utf-8", errors="ignore").read()
+            included = True
+    ok, js_error = _validate_js_syntax(content, "persistent bundle")
+    if not ok:
+        return None, None, js_error
+    import hashlib
+    name = "rasp_live_" + hashlib.sha256(content.encode()).hexdigest()[:16] + ".js"
+    run_path = os.path.join(TMP_DIR, name)
+    with open(run_path, "w", encoding="utf-8") as f:
+        f.write(content)
+    return run_path, included, None
+
+
+def _start_persistent_bypass(analysis, package, include_gaps=True, wait_seconds=4):
+    """Keep the bypassed app alive for traffic capture; requires a passed gate."""
+    gate = analysis.get("gate") or {}
+    if not gate.get("passed"):
+        return {"success": False, "error": "RASP bypass gate has not passed; cannot start capture session",
+                "gate": gate}
+    run_path, included, error = _bundle_for_persistent_run(analysis, include_gaps=include_gaps)
+    if error:
+        return {"success": False, "error": error}
+    from fsr import runner, state
+
+    if state.process_running():
+        if state.process_owner in (None, "rasp", "pentest"):
+            state.stop_process(owner=state.process_owner, force=True)
+            time.sleep(0.3)
+        else:
+            return {"success": False, "error": f"A {state.process_owner} Frida session is running; stop it first"}
+    serial = _device_serial_for(package)
+    prev_device = getattr(state, "selected_device_id", None)
+    if serial:
+        state.selected_device_id = serial
+    try:
+        state.pentest_output_buffer.clear()
+        socketio.start_background_task(runner.run_frida_with_socketio, run_path, package, "", "pentest")
+        deadline = time.time() + max(1, min(12, int(wait_seconds)))
+        captured = []
+        while time.time() < deadline:
+            time.sleep(0.25)
+            _absorb_output(captured, list(state.pentest_output_buffer or []))
+            if captured and state.process is not None and state.process.poll() is not None:
+                break
+        _absorb_output(captured, list(state.pentest_output_buffer or []))
+        alive = bool(state.process and state.process.poll() is None)
+    finally:
+        state.selected_device_id = prev_device
+    report = _runtime_report(captured)
+    session = {
+        "analysis_id": analysis.get("id"), "package": package, "script": os.path.basename(run_path),
+        "run_path": run_path, "included_gaps": included, "started_at": time.time(),
+        "alive": alive, "report": report, "output": captured[-60:],
+        "device": serial, "traffic_proxy_routed": False, "task_id": None,
+    }
+    _BYPASS_SESSIONS[analysis["id"]] = session
+    analysis["capture_session"] = {k: v for k, v in session.items() if k != "output"}
+    analysis["gate"] = {**gate, "traffic_capture": {"ready": True, "auto_start": True,
+                                                    "session": session["script"], "started_at": session["started_at"]}}
+    _save_analysis(analysis)
+    if not alive:
+        return {"success": False, "error": "bypass session exited before traffic capture could start",
+                "session": {k: v for k, v in session.items() if k != "output"}, "output": session["output"]}
+    if report.get("verdict") == "crashed":
+        return {"success": False, "error": "bypass session crashed the target",
+                "session": {k: v for k, v in session.items() if k != "output"}, "output": session["output"]}
+    return {"success": True, "session": {k: v for k, v in session.items() if k != "output"},
+            "output": session["output"], "gate": analysis["gate"]}
+
+
+def _start_traffic_capture(task, session, install_ca=True):
+    """Start the recording proxy and route the device while the bypass session is alive.
+
+    HTTPS is only readable when the FSR CA is trusted by the system store, so a
+    missing CA is installed (root) before the proxy routes the device.
+    """
+    from fsr import pentest_tools as tools
+
+    ca = {"needed": False, "installed": None, "error": None}
+    if install_ca:
+        status = tools.run_tool("ca_status", task, {}, worker="rasp", step=0)
+        if status.get("installed") is not True and not status.get("error"):
+            ca["needed"] = True
+            inst = tools.run_tool("install_ca", task, {}, worker="rasp", step=0)
+            ca["installed"] = bool(inst.get("installed"))
+            ca["error"] = inst.get("error")
+        else:
+            ca["installed"] = status.get("installed")
+    res = tools.run_tool("proxy_start", task, {"port": 8888}, worker="rasp", step=0)
+    if res.get("error"):
+        return {"success": False, "error": res["error"], "ca": ca}
+    if session is not None:
+        session["traffic_proxy_routed"] = True
+        session["proxy"] = {k: res.get(k) for k in ("port", "host", "routing")}
+        session["ca"] = ca
+    return {"success": True, "ca": ca,
+            "proxy": {k: res.get(k) for k in ("started", "port", "host", "routing", "ca_fingerprint")}}
 
 
 # ---------------------------------------------------------------- agent tools
