@@ -14,6 +14,7 @@ from fsr import (  # noqa: E402, F401
     llm_routes,
     mcp_routes,
     mobile_proxy_routes,
+    pentest_routes,
     rasp_routes,
     re_tools_routes,
     runner,

@@ -6,6 +6,7 @@ SIDEBAR_GROUPS = (
         ("frida_server_manager_page", "hdd-network", "Frida Server"),
     )),
     ("AI & Agents", (
+        ("pentest_page", "diagram-3", "Mobile Pentest"),
         ("agent_page", "robot", "Pentest Agent"),
         ("skills_page", "journal-code", "Skills"),
         ("mcp_page", "plug", "MCP Servers"),

@@ -16,3 +16,7 @@ AGENTS.md
 config/llm_config.json
 config/mcp_servers.json
 config/mcp_servers.json.tmp
+config/pentest_ca/
+config/pentest.db
+config/pentest.db-*
+tmp/pentest_decode/
