@@ -24,7 +24,7 @@ from werkzeug.utils import secure_filename
 
 from fsr.devices import there_is_adb_and_devices
 from fsr.llm_client import is_llm_configured, llm_chat
-from fsr import toolchain
+from fsr import rasp_dynamic, toolchain
 from fsr.mcp_flows import (
     android_trigger_actions,
     craft_native_analysis,
@@ -134,6 +134,12 @@ LAYER_SCRIPT_MAP = {
         "okhttp4.js",
     ],
 }
+
+from fsr.rasp_dynamic import (
+    SUPPORTED_LAYERS,
+    build_hook_plan as build_dynamic_hook_plan,
+    generate as generate_dynamic_js,
+)
 
 # which layer an indicator conceptually belongs to inside rasp-bypass.js
 UNIVERSAL_SCRIPT = "rasp-bypass.js"
@@ -329,8 +335,19 @@ def _preflight(package_name=None):
     return checks
 
 
+def _hook_plan_preview(analysis, mode="default"):
+    plan = build_dynamic_hook_plan(analysis, mode=mode)
+    return {
+        "layers": plan.get("layers") or [],
+        "mode": plan.get("mode") or mode,
+        "modules": plan.get("modules") or [],
+        "indicators": plan.get("indicators") or {},
+        "script": f"dynamic_{analysis.get('id')}.js",
+    }
+
+
 def _recommended_scripts(layers):
-    """Layer -> canonical script only (legacy scripts stay available for manual picks)."""
+    """Layer -> static fallback script (dynamic plan is exposed via hook_plan)."""
     recommended = {}
     for layer in layers or []:
         found = _available(LAYER_SCRIPT_MAP.get(layer, []))
@@ -345,6 +362,69 @@ def _pick_scripts(analysis):
     chosen = []
     for _layer, names in recommended.items():
         # first entry in LAYER_SCRIPT_MAP order is the canonical bypass for the layer
+        if names and names[0] not in chosen:
+            chosen.append(names[0])
+    if not chosen and not _available([UNIVERSAL_SCRIPT]):
+        return []
+    return chosen
+
+
+# ---------------------------------------------------------------- dynamic hooks
+DYNAMIC_SCRIPT = "dynamic"
+
+
+def _write_dynamic_script(analysis, mode="default"):
+    """Generate a per-analysis hook script from findings/native/MCP evidence."""
+    import hashlib
+
+    plan, content = rasp_dynamic.generate(analysis, mode=mode)
+    if not content or not content.strip():
+        return None
+    plan["script_name"] = f"dynamic_{analysis['id']}.js"
+    plan["script_path"] = os.path.join(_artifact_dir(analysis["id"]), plan["script_name"])
+    plan["at"] = time.time()
+    plan["mode"] = mode
+    plan["sha256"] = hashlib.sha256(content.encode()).hexdigest()[:16]
+    analysis["dynamic"] = plan
+    with open(plan["script_path"], "w", encoding="utf-8") as fh:
+        fh.write(content)
+    return plan
+
+
+def _dynamic_ready(analysis):
+    dyn = analysis.get("dynamic") or {}
+    return bool(dyn.get("script_path") and os.path.exists(dyn["script_path"]) and dyn.get("modules") is not None)
+
+
+def _pick_scripts(analysis):
+    """Choose the dynamic hook script when it can cover the detected layers.
+
+    Fallback to the static mapping only if dynamic generation produced no hooks
+    (for example a layer with no generator module) or there are no RASP layers.
+    """
+    layers = analysis.get("layers") or []
+    plan = _write_dynamic_script(analysis, mode="default")
+    if plan and plan.get("modules"):
+        chosen = [DYNAMIC_SCRIPT]
+        # layers that no dynamic module covers still need their static script
+        covered = set()
+        for mod in plan["modules"]:
+            covered.update(mod.get("layers") or [])
+        uncovered = [l for l in layers if l in SUPPORTED_LAYERS and l not in covered]
+        if uncovered:
+            recommended = _recommended_scripts(uncovered)
+            for names in recommended.values():
+                if names and names[0] not in chosen:
+                    chosen.append(names[0])
+        # SSL Pinning is separate from dynamic RASP modules
+        if "SSL Pinning" in layers:
+            ssl = _recommended_scripts(["SSL Pinning"]).get("SSL Pinning") or []
+            if ssl and ssl[0] not in chosen:
+                chosen.append(ssl[0])
+        return chosen
+    recommended = _recommended_scripts(layers)
+    chosen = []
+    for _layer, names in recommended.items():
         if names and names[0] not in chosen:
             chosen.append(names[0])
     if not chosen and _available([UNIVERSAL_SCRIPT]):
@@ -727,16 +807,42 @@ def _safe_script_path(name):
     return candidate
 
 
-def _build_bypass(analysis, selected_scripts):
+def _safe_bundle_script_path(analysis, name):
+    """Resolve a script name: either a scripts/*.js file or the generated dynamic script."""
+    if name == DYNAMIC_SCRIPT:
+        dyn = analysis.get("dynamic") or {}
+        path = dyn.get("script_path")
+        if path and os.path.isfile(path):
+            return path
+        plan = _write_dynamic_script(analysis, mode=dyn.get("mode") or "default")
+        if plan and os.path.isfile(plan["script_path"]):
+            return plan["script_path"]
+        return None
+    return _safe_script_path(name)
+
+
+def _build_bypass(analysis, selected_scripts, dynamic_mode="default"):
     """Concatenate scripts into one crash-safe bundle, each in its own scope."""
     if not os.path.exists(os.path.join(_analysis_dir(analysis["id"]), "analysis.json")):
         return {"success": False, "error": "Analysis was deleted; run the scan again"}
+    dyn = analysis.get("dynamic") or {}
+    need_dynamic = DYNAMIC_SCRIPT in (selected_scripts or [])
+    if need_dynamic and dynamic_mode and dynamic_mode != "off":
+        if not (dyn.get("script_path") and os.path.exists(dyn["script_path"]) and dyn.get("mode") == dynamic_mode):
+            plan = _write_dynamic_script(analysis, mode=dynamic_mode)
+            if plan is None:
+                log_to_fsr_logs("[RASP] dynamic script could not be generated")
+        else:
+            # refresh hooks when layers/evidence changed since generation
+            plan = _write_dynamic_script(analysis, mode=dynamic_mode)
+            if plan is None:
+                log_to_fsr_logs("[RASP] dynamic script could not be generated")
     chosen = []
     paths = {}
     for name in selected_scripts or []:
         if name in chosen:
             continue
-        path = _safe_script_path(name)
+        path = _safe_bundle_script_path(analysis, name)
         if path:
             chosen.append(name)
             paths[name] = path
@@ -806,10 +912,21 @@ def _coverage(analysis, chosen):
     """Per detected layer: covered / partial / missing, and the evidence count."""
     layers = analysis.get("layers") or []
     coverage = []
+    plan = analysis.get("dynamic") or {}
+    dyn_layers = set()
+    if DYNAMIC_SCRIPT in chosen:
+        for mod in plan.get("modules") or []:
+            dyn_layers.update(mod.get("layers") or [])
+    chosen_rest = [s for s in chosen if s != DYNAMIC_SCRIPT]
     for layer in layers:
-        mapped = [s for s in LAYER_SCRIPT_MAP.get(layer, []) if s in chosen]
-        has_universal = UNIVERSAL_SCRIPT in chosen
-        if mapped:
+        mapped = [s for s in LAYER_SCRIPT_MAP.get(layer, []) if s in chosen_rest]
+        has_universal = UNIVERSAL_SCRIPT in chosen_rest
+        via = []
+        if layer in dyn_layers:
+            via.append(DYNAMIC_SCRIPT)
+            via.extend(mapped)
+            status = "covered"
+        elif mapped:
             status = "covered"
             via = mapped
         elif has_universal:
@@ -824,6 +941,9 @@ def _coverage(analysis, chosen):
                 "layer": layer,
                 "status": status,
                 "scripts": via,
+                "modules": [
+                    m.get("id") for m in (plan.get("modules") or []) if layer in (m.get("layers") or [])
+                ] if layer in dyn_layers else [],
                 "hits": findings.get("count", 0),
                 "indicators": findings.get("indicators", []),
             }
@@ -1016,8 +1136,14 @@ def _ai_match(analysis, chosen, coverage, engine_notes):
     # summarize each script by its hook targets instead of shipping the whole body
     script_summaries = []
     for name in chosen:
-        path = os.path.join(SCRIPTS_DIRECTORY, name)
-        if not os.path.exists(path):
+        if name == DYNAMIC_SCRIPT:
+            path = (analysis.get("dynamic") or {}).get("script_path")
+            if not path:
+                plan = _write_dynamic_script(analysis, mode="default")
+                path = plan["script_path"] if plan else None
+        else:
+            path = os.path.join(SCRIPTS_DIRECTORY, name)
+        if not path or not os.path.exists(path):
             continue
         with open(path, "r", encoding="utf-8", errors="ignore") as f:
             body = f.read()
@@ -1027,6 +1153,12 @@ def _ai_match(analysis, chosen, coverage, engine_notes):
         script_summaries.append(
             {
                 "script": name,
+                "dynamic_modules": [
+                    m.get("id") for m in ((analysis.get("dynamic") or {}).get("modules") or [])
+                    if m.get("layers") and (
+                        analysis.get("dynamic") or {}
+                    ).get("script_name") == name
+                ] if name == DYNAMIC_SCRIPT else [],
                 "lines": body.count("\n") + 1,
                 "classes": targets[:15],
                 "methods_overridden": apis[:15],
@@ -1286,6 +1418,7 @@ def rasp_analyze():
             analysis["findings"] = findings
             analysis["layers"] = layers
             analysis["weak_layers"] = weak
+        plan = _write_dynamic_script(analysis, mode="default")
         _save_analysis(analysis)
         ssl_findings = findings.get("SSL Pinning") or {}
 
@@ -1300,6 +1433,7 @@ def rasp_analyze():
                 "detected_layers": layers,
                 "weak_layers": weak,
                 "recommended_scripts": _recommended_scripts(layers),
+                "hook_plan": plan,
                 "native_libs": analysis["native_libs"],
                 "decoded_classes": _count_smali(decoded),
                 "ssl_pinning": {
@@ -1450,8 +1584,8 @@ def _merge_mcp_layers(analysis, mcp_info):
     return sorted(set(active) - old_layers)
 
 
-def _do_build(analysis, scripts):
-    built = _build_bypass(analysis, scripts)
+def _do_build(analysis, scripts, dynamic_mode="default"):
+    built = _build_bypass(analysis, scripts, dynamic_mode=dynamic_mode)
     if not built.get("success"):
         return built
     coverage = _coverage(analysis, built["scripts"])
@@ -1460,6 +1594,8 @@ def _do_build(analysis, scripts):
         "bundle_path": built["bundle_path"],
         "bundle_name": built["bundle_name"],
         "coverage": coverage,
+        "dynamic_mode": dynamic_mode,
+        "dynamic": analysis.get("dynamic") or {},
         "at": time.time(),
     }
     _save_analysis(analysis)
@@ -1467,13 +1603,13 @@ def _do_build(analysis, scripts):
 
 
 def _self_verify(analysis, first_run, package, attempts=2, wait_seconds=6, trigger=None):
-    """Autonomous repair when a run fails: reorder scripts, then fall back to re-match.
+    """Autonomous repair when a run fails gate verification.
 
-    Bundles that crash the target usually mean two hooks fight over the same native
-    symbol or the ordering is wrong, so ordering is tried before a new LLM call.
+    Order of remedies: dynamic hook plan, minimal safe dynamic plan, reversed
+    order, single-script isolation, then a fresh AI match with gap hooks.
     """
     report = (first_run or {}).get("report") or {}
-    if report.get("verdict") == "ok":
+    if _gate_verdict(analysis, first_run, package).get("passed"):
         return first_run, []
     steps = []
     scripts = list((analysis.get("bypass") or {}).get("scripts") or [])
@@ -1485,11 +1621,61 @@ def _self_verify(analysis, first_run, package, attempts=2, wait_seconds=6, trigg
         nonlocal best_run, best_verdict
         rep = (run or {}).get("report") or {}
         v = rep.get("verdict", "failed")
+        gate = _gate_verdict(analysis, run, package)
         detail["verdict"] = v
+        detail["gate_passed"] = bool(gate.get("passed"))
+        detail["reason"] = gate.get("reason")
         steps.append(detail)
-        if rank.get(v, 0) > rank.get(best_verdict, 0):
+        if rank.get(v, 0) > rank.get(best_verdict, 0) or (
+            v == best_verdict and gate.get("passed") and not _gate_verdict(analysis, best_run, package).get("passed")
+        ):
             best_run, best_verdict = run, v
-        return v == "ok"
+        return bool(gate.get("passed"))
+
+    # 0a) static bundle failed/crashed -> switch to the dynamic hook plan
+    dyn = analysis.get("dynamic") or {}
+    has_dynamic = DYNAMIC_SCRIPT in scripts or (
+        dyn.get("script_name") and dyn.get("script_name") in scripts
+    )
+    if not has_dynamic and analysis.get("layers"):
+        ssl_keep = [n for n in scripts if n == "ssl-pinning-bypass.js"]
+        if "SSL Pinning" in (analysis.get("layers") or []) and "ssl-pinning-bypass.js" not in ssl_keep:
+            ssl_keep.append("ssl-pinning-bypass.js")
+        cand = [DYNAMIC_SCRIPT] + ssl_keep
+        built = _do_build(analysis, cand, dynamic_mode="default")
+        if built.get("success"):
+            run = _execute_bundle(analysis, package, include_gaps=True, wait_seconds=wait_seconds,
+                                  post_check=True, trigger=trigger)
+            if consider(run, {
+                "remedy": "dynamic_hook_plan",
+                "scripts": cand,
+                "modules": [m.get("id") for m in (analysis.get("dynamic") or {}).get("modules") or []],
+            }):
+                run["self_verify"] = steps
+                return run, steps
+        scripts = list((analysis.get("bypass") or {}).get("scripts") or [])
+        dyn = analysis.get("dynamic") or {}
+
+    # 0b) minimal dynamic bundle: baseline hooks only (drops optional hooks)
+    original_mode = dyn.get("mode") or "default"
+    if original_mode != "minimal" and (DYNAMIC_SCRIPT in scripts or not scripts):
+        minimal_scripts = [n for n in scripts if n not in (DYNAMIC_SCRIPT, UNIVERSAL_SCRIPT)]
+        if "SSL Pinning" in (analysis.get("layers") or []) and "ssl-pinning-bypass.js" not in minimal_scripts:
+            minimal_scripts.append("ssl-pinning-bypass.js")
+        minimal_scripts = [DYNAMIC_SCRIPT] + minimal_scripts
+        built = _do_build(analysis, minimal_scripts, dynamic_mode="minimal")
+        if built.get("success"):
+            run = _execute_bundle(analysis, package, include_gaps=True, wait_seconds=wait_seconds,
+                                  post_check=True, trigger=trigger)
+            if consider(run, {
+                "remedy": "dynamic_minimal",
+                "scripts": minimal_scripts,
+                "modules": [m.get("id") for m in (analysis.get("dynamic") or {}).get("modules") or []],
+            }):
+                run["self_verify"] = steps
+                return run, steps
+        # restore the default dynamic bundle for any further attempts
+        _do_build(analysis, scripts or _pick_scripts(analysis), dynamic_mode="default")
 
     # 1) reversed order (cheap, no LLM)
     if report.get("verdict") == "crashed" and len(scripts) > 1:
@@ -1536,17 +1722,17 @@ def _self_verify(analysis, first_run, package, attempts=2, wait_seconds=6, trigg
     return best_run, steps
 
 
-def _run_pipeline(package=None, apk_path=None, engine="native", abi="arm64-v8a", scripts=None, do_run=True, wait_seconds=6, trigger=None, include_ssl=True, use_mcp=True, web_targets=None):
+def _run_pipeline(package=None, apk_path=None, engine="native", abi="arm64-v8a", scripts=None, do_run=True, wait_seconds=6, trigger=None, include_ssl=True, use_mcp=True, web_targets=None, dynamic_mode="default"):
     """End-to-end RASP+SSL triage: acquire -> detect -> analyze -> bypass -> match -> run."""
     with _RUN_LOCK:
         return _run_pipeline_locked(
             package, apk_path, engine, abi, scripts, do_run, wait_seconds,
             trigger=trigger, include_ssl=include_ssl, use_mcp=use_mcp,
-            web_targets=web_targets,
+            web_targets=web_targets, dynamic_mode=dynamic_mode,
         )
 
 
-def _run_pipeline_locked(package=None, apk_path=None, engine="native", abi="arm64-v8a", scripts=None, do_run=True, wait_seconds=6, trigger=None, include_ssl=True, use_mcp=True, web_targets=None):
+def _run_pipeline_locked(package=None, apk_path=None, engine="native", abi="arm64-v8a", scripts=None, do_run=True, wait_seconds=6, trigger=None, include_ssl=True, use_mcp=True, web_targets=None, dynamic_mode="default"):
     """Pipeline body; caller holds `_RUN_LOCK`."""
     steps = []
 
@@ -1635,11 +1821,17 @@ def _run_pipeline_locked(package=None, apk_path=None, engine="native", abi="arm6
 
     # 4 build
     chosen = list(scripts or _pick_scripts(analysis))
-    built = _do_build(analysis, chosen)
+    built = _do_build(analysis, chosen, dynamic_mode=dynamic_mode)
     if not built.get("success"):
         step("bypass", "failed", error=built.get("error"))
         return {"success": False, "analysis_id": analysis_id, "error": built.get("error"), "steps": steps}
-    step("bypass", "ok", scripts=built.get("scripts"), coverage=built.get("coverage"))
+    step(
+        "bypass",
+        "ok",
+        scripts=built.get("scripts"),
+        coverage=built.get("coverage"),
+        dynamic_modules=[m.get("id") for m in (analysis.get("dynamic") or {}).get("modules") or []],
+    )
 
     # 5 match
     matched = _do_match(analysis, built.get("scripts"))
@@ -1665,6 +1857,11 @@ def _run_pipeline_locked(package=None, apk_path=None, engine="native", abi="arm6
         "layers": analysis.get("layers"),
         "weak_layers": weak,
         "scripts": built.get("scripts"),
+        "hook_plan": {
+            "mode": (analysis.get("dynamic") or {}).get("mode") or "default",
+            "modules": (analysis.get("dynamic") or {}).get("modules") or [],
+            "script": (analysis.get("dynamic") or {}).get("script_name"),
+        },
         "coverage": matched.get("coverage"),
         "ai": matched.get("ai"),
         "degraded": bool(matched.get("degraded")),
@@ -1750,6 +1947,9 @@ def _handle_rasp_auto(force_ssl=False):
         do_run_raw = payload.get("do_run", request.form.get("do_run", True))
         do_run = str(do_run_raw).lower() not in ("false", "0", "no")
         wait_seconds = int(payload.get("wait_seconds", request.form.get("wait_seconds", 6)))
+        dynamic_mode = (payload.get("dynamic_mode") or request.form.get("dynamic_mode") or "default").strip()
+        if dynamic_mode not in ("default", "minimal"):
+            dynamic_mode = "default"
         trigger = payload.get("trigger") if isinstance(payload.get("trigger"), dict) else None
         if trigger is None and request.form.get("trigger"):
             try:
@@ -1794,6 +1994,7 @@ def _handle_rasp_auto(force_ssl=False):
             include_ssl=include_ssl,
             use_mcp=use_mcp,
             web_targets=web_targets,
+            dynamic_mode=dynamic_mode,
         )
         status = 200 if result.get("success") else 500
         return jsonify(result), status
@@ -2002,6 +2203,18 @@ def _merge_engine_layers(*layer_maps):
     return merged
 
 
+@app.route("/rasp/analyze/<analysis_id>/hook-plan", methods=["GET", "POST"])
+def rasp_hook_plan(analysis_id):
+    """Preview the dynamic hook plan/modules for an analysis without running."""
+    analysis = _get_analysis(analysis_id)
+    if not analysis:
+        return jsonify({"success": False, "error": "Unknown analysis"}), 404
+    mode = (request.args.get("mode") or (request.get_json(silent=True) or {}).get("mode") or "default").strip()
+    if mode not in ("default", "minimal"):
+        mode = "default"
+    return jsonify({"success": True, "hook_plan": _hook_plan_preview(analysis, mode=mode)})
+
+
 @app.route("/rasp/analyze/<analysis_id>/bypass", methods=["POST"])
 def rasp_build_bypass(analysis_id):
     """Stage 4: combine the selected bypass scripts and compute coverage."""
@@ -2011,9 +2224,14 @@ def rasp_build_bypass(analysis_id):
 
     payload = request.get_json(silent=True) or {}
     scripts = payload.get("scripts") or []
-    built = _do_build(analysis, scripts)
+    dynamic_mode = payload.get("dynamic_mode") or "default"
+    if payload.get("dynamic", True) and DYNAMIC_SCRIPT not in scripts:
+        scripts = [DYNAMIC_SCRIPT] + list(scripts)
+    built = _do_build(analysis, scripts, dynamic_mode=dynamic_mode)
     if not built.get("success"):
         return jsonify(built), 400
+    built["dynamic"] = analysis.get("dynamic") or None
+    built["hook_plan"] = (analysis.get("dynamic") or {}).get("modules") or []
     return jsonify(built)
 
 
@@ -2571,11 +2789,13 @@ def rasp_file(analysis_id):
     if not analysis:
         return jsonify({"success": False, "error": "Unknown analysis"}), 404
     which = request.args.get("which") or "bundle"
-    if which not in ("bundle", "gap"):
+    if which not in ("bundle", "gap", "dynamic"):
         return jsonify({"success": False, "error": "Invalid artifact selector"}), 400
     if which == "gap":
         gap_name = (analysis.get("match") or {}).get("gaps")
         path = os.path.join(_artifact_dir(analysis_id), gap_name) if gap_name else None
+    elif which == "dynamic":
+        path = (analysis.get("dynamic") or {}).get("script_path")
     else:
         path = (analysis.get("bypass") or {}).get("bundle_path")
     if not path or not os.path.exists(path):

@@ -31,6 +31,8 @@
   const bundleMeta = $('raspBundleMeta');
   const previewBundle = $('raspPreviewBundle');
   const sendRunner = $('raspSendRunner');
+  const hookPlanBox = $('raspHookPlan');
+  const previewDynamic = $('raspPreviewDynamic');
 
   const matchBtn = $('raspMatchBtn');
   const runBtn = $('raspRunBtn');
@@ -59,6 +61,7 @@
     coverage: [],
     ai: null,
     gap: null,
+    hookPlan: null,
   };
 
   /* ---------------- shared UI helpers ---------------- */
@@ -171,6 +174,7 @@
           weakLayers: data.weak_layers || [],
           findings: data.findings || {},
           scripts: data.recommended_scripts || {},
+          hookPlan: data.hook_plan || null,
           selected: [],
           coverage: [],
           ai: null,
@@ -178,6 +182,7 @@
         };
         renderScan(data);
         resetDownstream();
+        renderHookPlan(state.hookPlan);
         autoPickScripts();
         renderPreflight(data.preflight);
       })
@@ -187,6 +192,35 @@
         analyzeBtn.innerHTML = '<i class="bi bi-shield-check"></i> Scan Layer RASP';
       });
   });
+
+  function renderHookPlan(plan) {
+    if (!hookPlanBox) return;
+    const modules = plan && Array.isArray(plan.modules) ? plan.modules : (Array.isArray(plan) ? plan : []);
+    if (!modules.length) {
+      hookPlanBox.classList.add('d-none');
+      hookPlanBox.innerHTML = '';
+      if (previewDynamic) previewDynamic.classList.add('d-none');
+      return;
+    }
+    hookPlanBox.classList.remove('d-none');
+    if (previewDynamic) previewDynamic.classList.remove('d-none');
+    const chips = modules.map((m) => {
+      const layers = (m.layers || []).join(', ');
+      return `<span class="badge text-bg-dark fw-normal me-1 mb-1" title="${esc(m.description || '')}">${esc(m.label || m.id)}${layers ? ' · ' + esc(layers) : ''}</span>`;
+    }).join('');
+    hookPlanBox.innerHTML = `
+      <div class="d-flex justify-content-between align-items-center mb-1">
+        <strong><i class="bi bi-cpu me-1"></i>Dynamic hook plan</strong>
+        <span class="badge text-bg-info">${esc((plan && plan.mode) || 'default')}</span>
+      </div>
+      <div class="text-muted mb-1">Layer: ${esc((plan && plan.layers || state.layers || []).join(', ') || '-')}</div>
+      <div>${chips}</div>`;
+  }
+
+  function useDynamic() {
+    const cb = $('raspUseDynamic');
+    return !!(cb && cb.checked && state.hookPlan && (state.hookPlan.modules || []).length);
+  }
 
   function resetDownstream() {
     state.selected = [];
@@ -285,6 +319,7 @@
         weakLayers: a.weak_layers || [],
         findings: a.findings || {},
         scripts: data.recommended_scripts || {},
+        hookPlan: a.dynamic || null,
         selected: (a.bypass || {}).scripts || [],
         coverage: (a.bypass || {}).coverage || [],
         ai: (a.match || {}).ai || null,
@@ -298,6 +333,7 @@
         native_libs: a.native_libs || [],
         decoded_classes: null,
       });
+      renderHookPlan(state.hookPlan);
       renderPreflight(data.preflight);
       clearFeedback();
 
@@ -480,11 +516,16 @@
   function autoPickScripts() {
     const layers = state.layers || [];
     const rec = new Set();
-    layers.forEach((layer) => {
-      (state.scripts[layer] || []).forEach((s) => rec.add(s));
-    });
-    // fall back to universal script
-    if (!rec.size) rec.add('rasp-bypass.js');
+    if (useDynamic()) {
+      // Dynamic hook plan covers the RASP layers; keep SSL Pinning dedicated script.
+      if (layers.includes('SSL Pinning')) rec.add('ssl-pinning-bypass.js');
+    } else {
+      layers.forEach((layer) => {
+        (state.scripts[layer] || []).forEach((s) => rec.add(s));
+      });
+      // fall back to universal script
+      if (!rec.size) rec.add('rasp-bypass.js');
+    }
     document.querySelectorAll('.rasp-script-check').forEach((c) => { c.checked = rec.has(c.value); });
     // reflect layers -> recommended mapping
     document.querySelectorAll('.rasp-script-check').forEach((c) => {
@@ -512,16 +553,21 @@
   buildBtn.addEventListener('click', () => {
     if (!state.analysisId) { showFeedback('Scan aplikasi dulu.', 'warning'); return; }
     const scripts = selectedScripts();
-    if (!scripts.length) { showFeedback('Pilih minimal satu script.', 'warning'); return; }
+    if (useDynamic()) scripts.unshift('dynamic');
+    if (!scripts.length) { showFeedback('Pilih minimal satu script atau aktifkan dynamic hook plan.', 'warning'); return; }
     bundleMeta.textContent = 'Building...';
     jsonFetch(`/rasp/analyze/${state.analysisId}/bypass`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ scripts }),
+      body: JSON.stringify({ scripts, dynamic: useDynamic() }),
     }).then(({ data }) => {
       if (!data.success) { bundleMeta.textContent = data.error || 'Build failed'; return; }
       state.selected = data.scripts || [];
       state.coverage = data.coverage || [];
+      if (data.hook_plan) {
+        state.hookPlan = Object.assign({}, state.hookPlan || {}, { modules: data.hook_plan, mode: (data.dynamic || {}).mode || 'default' });
+        renderHookPlan(state.hookPlan);
+      }
       bundleMeta.textContent = `${data.bundle_name} · ${(data.size / 1024).toFixed(1)} KB · ${data.scripts.length} script`;
       previewBundle.classList.remove('d-none');
       sendRunner.classList.remove('d-none');
@@ -546,6 +592,9 @@
   }
 
   previewBundle.addEventListener('click', () => openArtifact('bundle'));
+  if (previewDynamic) previewDynamic.addEventListener('click', () => openArtifact('dynamic'));
+  const useDynamicCb = $('raspUseDynamic');
+  if (useDynamicCb) useDynamicCb.addEventListener('change', () => autoPickScripts());
 
   function openArtifact(which) {
     if (!state.analysisId) return;
@@ -884,12 +933,14 @@
         weakLayers: data.weak_layers || [],
         findings: {},
         scripts: {},
+        hookPlan: data.hook_plan || null,
         selected: data.scripts || [],
         coverage: data.coverage || [],
         ai: data.ai || null,
         gap: data.gap_script || null,
       };
       clearFeedback();
+      renderHookPlan(state.hookPlan);
       if (data.gate) renderGate(data.gate);
       if (data.ssl_pinning && data.ssl_pinning.detected) {
         showFeedback(

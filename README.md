@@ -178,15 +178,28 @@ auto-detected and enabled when their binaries are present.
 - `GET /rasp` → layer scan now includes the **SSL Pinning** layer
   (OkHttp `CertificatePinner`, TrustKit, Conscrypt, Network Security Config,
   Flutter/native TLS).
+- **Dynamic bypass layer**: for the RASP layers (`Root / Tamper`, `Hooking /
+  Instrumentation`, `Debugger`, `Emulator`, `Integrity / Signature`) the pipeline
+  generates a per-analysis script (`dynamic_<id>.js`) from the detected
+  indicators/evidence via [fsr/rasp_dynamic.py](/home/ubuntu/Frida-Script-Runner/fsr/rasp_dynamic.py).
+  It only installs the modules that match the findings (e.g. RootBeer hooks only
+  when RootBeer is present, `SystemProperties` only spoofs known keys,
+  Runtime.exec/ProcessBuilder only replace root-probe commands, optional app
+  check methods with scalar returns are hooked when found in smali evidence),
+  and it never hooks native libc in the dynamic script. Static
+  `rasp-bypass.js` remains a manual fallback.
+  If verification fails, `_self_verify` tries: minimal dynamic plan (baseline
+  hooks only) → reversed order → single-script isolation → fresh AI match.
 - **Auto (full)** / `POST /rasp/auto` and `POST /rasp/auto-ssl` accept:
-  `include_ssl=true`, `use_mcp=true`, optional `web_targets`, and an optional
-  Android MCP `trigger` such as
+  `include_ssl=true`, `use_mcp=true`, `dynamic_mode=default|minimal`, optional
+  `web_targets`, and an optional Android MCP `trigger` such as
   `{"steps":[{"action":"click_text","text":"Login"}]}`.
+  `GET /rasp/analyze/<id>/hook-plan` previews the dynamic hook plan.
 - Pipeline stages: acquire APK → smali scan (RASP + SSL) → native analysis
   (`rea` / `ghidra` / `craft` / `both` / `smart` / `all`) → Craft Anything MCP
-  evidence merge → build crash-safe bundle (`rasp-bypass.js` +
-  `ssl-pinning-bypass.js`) → AI match + gap hooks → run on device via Android
-  MCP trigger → verify `RASP-BYPASS` gate.
+  evidence merge → dynamic hook plan + build crash-safe bundle
+  (`dynamic` + `ssl-pinning-bypass.js`) → AI match + gap hooks → run on device
+  via Android MCP trigger → verify `RASP-BYPASS` gate.
 - Pentest Agent: new preset **RASP + SSL Pinning Auto** (`rasp_ssl_auto`) and
   agent tools `run_rasp_pipeline` / `auto_ssl_bypass` / `list_mcp_tools` /
   `call_mcp_tool`; Pentest engine adds `ssl_bypass_auto` and `mcp_call` tools.

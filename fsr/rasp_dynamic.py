@@ -1,0 +1,808 @@
+"""Generate targeted, crash-safe Frida hook scripts from a RASP analysis.
+
+The static ``rasp-bypass.js`` bundle hooks a very wide surface (Build spoofing,
+SystemProperties, Runtime.exec, PackageManager, libc fopen/open/stat/fgets/strstr/
+ptrace...). That is safe on some targets (RootBeer) but breaks or crashes others.
+
+This module builds a per-analysis hook plan from the actual findings/evidence
+(indicators, native analysis layers, MCP evidence) and emits only the hooks that
+are relevant. Every hook install is wrapped and reports the standard
+``[RASP-BYPASS] hook <Layer> :: <name>`` / ``hit`` / ``skip`` evidence contract
+so the existing gate can verify it.
+"""
+import json
+import os
+import re
+
+SUPPORTED_LAYERS = (
+    "Root / Tamper",
+    "Hooking / Instrumentation",
+    "Debugger",
+    "Emulator",
+    "Integrity / Signature",
+)
+
+ROOT_PROPS = {
+    "ro.debuggable": "0",
+    "ro.secure": "1",
+    "ro.build.tags": "release-keys",
+    "ro.build.selinux": "0",
+    "service.adb.root": "0",
+    "ro.boot.verifiedbootstate": "green",
+    "ro.boot.flash.locked": "1",
+    "ro.boot.vbmeta.device_state": "locked",
+    "sys.oem_unlock_allowed": "0",
+}
+
+EMU_PROPS = {
+    "ro.kernel.qemu": "",
+    "ro.kernel.qemu.gles": "",
+    "ro.hardware": "qcom",
+    "ro.boot.qemu": "",
+    "ro.product.model": "SM-N935F",
+}
+
+
+def _indicators(analysis, layer):
+    """Collect indicator names from smali findings, native analysis and MCP."""
+    inds = set()
+    sources = [
+        (analysis.get("findings") or {}).get(layer),
+        ((analysis.get("mcp") or {}).get("layers") or {}).get(layer),
+        (((analysis.get("native_analysis") or {}).get("result") or {}).get("layers") or {}).get(layer),
+    ]
+    for src in sources:
+        if not isinstance(src, dict):
+            continue
+        for ind in src.get("indicators") or []:
+            inds.add(str(ind))
+    return inds
+
+
+def _has_any(indicators, needles):
+    text = " | ".join(sorted(indicators)).lower()
+    return any(needle.lower() in text for needle in needles)
+
+
+def _evidence_text(analysis, layer):
+    entry = (analysis.get("findings") or {}).get(layer) or {}
+    chunks = []
+    for ev in entry.get("evidence") or []:
+        if isinstance(ev, dict):
+            chunks.append(str(ev.get("class") or ""))
+            chunks.append(str(ev.get("snippet") or ""))
+        else:
+            chunks.append(str(ev))
+    chunks.extend(str(x) for x in entry.get("mcp_evidence") or [])
+    return " ".join(chunks).lower()
+
+
+# --------------------------------------------------------------------------- JS blocks
+
+_PREAMBLE = """/*
+ * FSR dynamic RASP bypass - generated from analysis evidence
+ * generated : {generated_at}
+ * layers    : {layers_text}
+ * modules   : {modules_text}
+ */
+'use strict';
+var P = '[RASP-BYPASS]';
+var _hits = 0;
+function emit(kind, layer, name) {
+    console.log(P + ' ' + kind + ' ' + layer + ' :: ' + name);
+}
+function hit(layer, msg) {
+    _hits += 1;
+    if (_hits <= 16) emit('hit', layer, msg);
+}
+function safeMany(layers, name, fn) {
+    try {
+        fn();
+        for (var i = 0; i < layers.length; i++) emit('hook', layers[i], name);
+        return true;
+    } catch (e) {
+        for (var j = 0; j < layers.length; j++) {
+            emit('skip', layers[j], name + ': ' + (e && e.message ? e.message : e));
+        }
+        return false;
+    }
+}
+function hookAll(method, impl) {
+    if (!method) throw new Error('method missing');
+    var overloads = method.overloads || [];
+    var applied = 0;
+    for (var i = 0; i < overloads.length; i++) {
+        try { overloads[i].implementation = impl; applied += 1; } catch (e) { /* next overload */ }
+    }
+    if (!applied) {
+        method.implementation = impl;
+        applied = 1;
+    }
+    if (!applied) throw new Error('no hookable overload');
+    return applied;
+}
+"""
+
+_FILE_EXISTS_JS = """
+    safeMany(@@LAYERS@@, 'java.io.File.exists (path filter)', function () {
+        var File = Java.use('java.io.File');
+        var orig = File.exists;
+        var HIDE = /(^|\\/)(su|busybox|magisk|supersu|superuser|frida|frida-server|linjector|qemu_pipe|goldfish|qemud|genymotion|xposed|lsposed|substrate)(\\/|$)|\\/system\\/(app|bin|xbin)\\/(Superuser\\.apk|su|daemonsu)/i;
+        File.exists.implementation = function () {
+            var path = '';
+            try { path = String(this.getAbsolutePath()); } catch (e) { path = ''; }
+            if (path && HIDE.test(path)) {
+                hit(@@PRIMARY_LAYER@@, 'File.exists HIDDEN: ' + path);
+                return false;
+            }
+            return orig.call(this);
+        };
+    });
+"""
+
+_SYSTEM_PROPS_JS = """
+    safeMany(@@LAYERS@@, 'android.os.SystemProperties.get (targeted keys)', function () {
+        var SP = Java.use('android.os.SystemProperties');
+        var SPOOF = @@SPOOF@@;
+        SP.get.overloads.forEach(function (over) {
+            over.implementation = function () {
+                var key = '';
+                try { key = String(arguments[0]); } catch (e) { key = ''; }
+                if (Object.prototype.hasOwnProperty.call(SPOOF, key)) {
+                    hit(@@PRIMARY_LAYER@@, 'SystemProperties ' + key + ' -> ' + SPOOF[key]);
+                    return SPOOF[key];
+                }
+                return over.apply(this, arguments);
+            };
+        });
+    });
+"""
+
+_DEBUG_FLAGS_JS = """
+    safeMany(@@LAYERS@@, 'android.os.Debug flags', function () {
+        var Debug = Java.use('android.os.Debug');
+        Debug.isDebuggerConnected.implementation = function () {
+            hit(@@PRIMARY_LAYER@@, 'Debug.isDebuggerConnected() -> false');
+            return false;
+        };
+        Debug.waitingForDebugger.implementation = function () {
+            hit(@@PRIMARY_LAYER@@, 'Debug.waitingForDebugger() -> false');
+            return false;
+        };
+    });
+"""
+
+_CLASS_HIDE_JS = """
+    safeMany(@@LAYERS@@, 'Class.forName / ClassLoader.loadClass hide', function () {
+        var HIDE_CLASS = /^(de\\.robv\\.android\\.xposed\\.|com\\.saurik\\.substrate\\.|re\\.frida\\.|org\\.lsposed\\.|io\\.github\\.frida\\.)/;
+        var Cls = Java.use('java.lang.Class');
+        var CNFE = Java.use('java.lang.ClassNotFoundException');
+        Cls.forName.overloads.forEach(function (over) {
+            over.implementation = function () {
+                var name = arguments[0];
+                if (typeof name === 'string' && HIDE_CLASS.test(name)) {
+                    hit(@@PRIMARY_LAYER@@, 'Class.forName hidden: ' + name);
+                    throw CNFE.$new(name);
+                }
+                return over.apply(this, arguments);
+            };
+        });
+        var CL = Java.use('java.lang.ClassLoader');
+        CL.loadClass.overloads.forEach(function (over) {
+            over.implementation = function () {
+                var name = arguments[0];
+                if (typeof name === 'string' && HIDE_CLASS.test(name)) {
+                    hit(@@PRIMARY_LAYER@@, 'ClassLoader.loadClass hidden: ' + name);
+                    throw CNFE.$new(name);
+                }
+                return over.apply(this, arguments);
+            };
+        });
+    });
+"""
+
+_RUNTIME_EXEC_JS = """
+    safeMany(@@LAYERS@@, 'Runtime.exec (root-probe command filter)', function () {
+        var Runtime = Java.use('java.lang.Runtime');
+        var TRUE_CMD = ['/system/bin/true'];
+        function isRootProbe(argv) {
+            if (!argv || !argv.length) return false;
+            var joined = ' ' + argv.join(' ') + ' ';
+            if (/(^|\\s)(su|busybox|magisk|supersu|rootbeer|xposed|frida)(\\s|$)/i.test(joined)) return true;
+            if (/\\bwhich\\s+(su|busybox|magisk)\\b/i.test(joined)) return true;
+            if (/\\bgetprop\\s+(ro\\.build\\.tags|ro\\.debuggable|ro\\.secure|ro\\.boot|service\\.adb\\.root|ro\\.kernel\\.qemu)/i.test(joined)) return true;
+            return false;
+        }
+        var execArr = Runtime.exec.overload('[Ljava.lang.String;');
+        execArr.implementation = function (cmd) {
+            try {
+                var list = [];
+                for (var i = 0; i < cmd.length; i++) list.push(String(cmd[i]));
+                if (isRootProbe(list)) {
+                    hit(@@PRIMARY_LAYER@@, 'Runtime.exec BLOCKED: ' + list.join(' '));
+                    var fake = Java.array('java.lang.String', TRUE_CMD);
+                    return execArr.call(this, fake);
+                }
+            } catch (e) { /* fall through */ }
+            return execArr.call(this, cmd);
+        };
+        var execStr = Runtime.exec.overload('java.lang.String');
+        execStr.implementation = function (cmd) {
+            try {
+                if (typeof cmd === 'string' && isRootProbe(cmd.split(/\\s+/))) {
+                    hit(@@PRIMARY_LAYER@@, 'Runtime.exec BLOCKED: ' + cmd);
+                    return execStr.call(this, '/system/bin/true');
+                }
+            } catch (e) { /* ignore */ }
+            return execStr.call(this, cmd);
+        };
+    });
+"""
+
+_PROCESS_BUILDER_JS = """
+    safeMany(@@LAYERS@@, 'ProcessBuilder.start (root-probe command filter)', function () {
+        var PB = Java.use('java.lang.ProcessBuilder');
+        var origStart = PB.start;
+        PB.start.implementation = function () {
+            try {
+                var cmd = this.command();
+                if (cmd && cmd.size()) {
+                    var list = [];
+                    for (var i = 0; i < cmd.size(); i++) list.push(String(cmd.get(i)));
+                    var joined = list.join(' ');
+                    if (/(^|\\s)(su|busybox|magisk|supersu|rootbeer|xposed|frida)(\\s|$)|\\bwhich\\s+(su|busybox|magisk)\\b|\\bgetprop\\s+(ro\\.build\\.tags|ro\\.debuggable|ro\\.secure)/i.test(joined)) {
+                        hit(@@PRIMARY_LAYER@@, 'ProcessBuilder BLOCKED: ' + joined);
+                        var Arrays = Java.use('java.util.Arrays');
+                        var fake = Java.array('java.lang.String', ['/system/bin/true']);
+                        this.command.overload('java.util.List').call(this, Arrays.asList(fake));
+                    }
+                }
+            } catch (e) { /* ignore */ }
+            return origStart.call(this);
+        };
+    });
+"""
+
+_PACKAGE_HIDE_JS = """
+    safeMany(@@LAYERS@@, 'PackageManager root/hook package hiding', function () {
+        var PM = Java.use('android.app.ApplicationPackageManager');
+        var NNF = Java.use('android.content.pm.PackageManager$NameNotFoundException');
+        var HIDE_PKG = /(magisk|superuser|supersu|noshufou\\.android\\.su|koushikdutta|chainfire\\.supersu|topjohnwu|kingouser|rootcloak|hidemyroot|rootbeer|xposed|lsposed|edxposed|substrate|saurik|frida|re\\.frida|frida\\.server)/i;
+        PM.getPackageInfo.overloads.forEach(function (over) {
+            over.implementation = function () {
+                var pkg = String(arguments[0]);
+                if (HIDE_PKG.test(pkg)) {
+                    hit(@@PRIMARY_LAYER@@, 'PackageManager HIDDEN: ' + pkg);
+                    throw NNF.$new(pkg);
+                }
+                return over.apply(this, arguments);
+            };
+        });
+        ['getInstalledPackages', 'getInstalledApplications'].forEach(function (method) {
+            if (!PM[method]) return;
+            PM[method].overloads.forEach(function (over) {
+                over.implementation = function () {
+                    var list = over.apply(this, arguments);
+                    try {
+                        var out = Java.use('java.util.ArrayList').$new();
+                        var n = list.size();
+                        for (var i = 0; i < n; i++) {
+                            var item = list.get(i);
+                            var pname = '';
+                            try { pname = String(item.packageName.value); } catch (e) { pname = ''; }
+                            if (pname && HIDE_PKG.test(pname)) {
+                                hit(@@PRIMARY_LAYER@@, method + ' HIDDEN: ' + pname);
+                                continue;
+                            }
+                            out.add(item);
+                        }
+                        return out;
+                    } catch (e) { return list; }
+                };
+            });
+        });
+    });
+"""
+
+_ROOTBEER_JS = """
+    safeMany(@@LAYERS@@, 'RootBeer SDK hooks', function () {
+        var RB = Java.use('com.scottyab.rootbeer.RootBeer');
+        var bools = [
+            'isRooted', 'isRootedWithBusyBoxCheck', 'isRootedWithoutBusyBoxCheck',
+            'checkForRootNative', 'checkForRoot', 'checkForBinary', 'checkSuExists',
+            'checkForSuBinary', 'checkForBusyBoxBinary', 'checkForDangerousProps', 'checkForMagiskBinary',
+            'checkForRWPaths', 'detectPotentiallyDangerousApps', 'detectRootCloakingApps',
+            'detectRootManagementApps', 'detectTestKeys', 'checkForNativeLibraryReadAccess'
+        ];
+        bools.forEach(function (name) {
+            try {
+                var method = RB[name];
+                if (!method) return;
+                method.overloads.forEach(function (over) {
+                    over.implementation = function () {
+                        hit(@@PRIMARY_LAYER@@, 'RootBeer.' + name + '() -> false');
+                        return false;
+                    };
+                });
+            } catch (e) { /* method absent */ }
+        });
+        try {
+            RB.canLoadNativeLibrary.overloads.forEach(function (over) {
+                over.implementation = function () {
+                    hit(@@PRIMARY_LAYER@@, 'RootBeer.canLoadNativeLibrary() -> true');
+                    return true;
+                };
+            });
+        } catch (e) { /* ignore */ }
+        try {
+            var RBN = Java.use('com.scottyab.rootbeer.RootBeerNative');
+            RBN.checkForRoot.overloads.forEach(function (over) {
+                over.implementation = function () {
+                    hit(@@PRIMARY_LAYER@@, 'RootBeerNative.checkForRoot() -> 0');
+                    return 0;
+                };
+            });
+        } catch (e) { /* optional native helper */ }
+    });
+"""
+
+_BUFFERED_READER_JS = """
+    safeMany(@@LAYERS@@, 'BufferedReader.readLine (TracerPid/frida/build.prop filter)', function () {
+        var BR = Java.use('java.io.BufferedReader');
+        var orig = BR.readLine.overload();
+        orig.implementation = function () {
+            var line = orig.call(this);
+            if (line !== null && line !== undefined) {
+                var s = String(line);
+                if (/(frida|linjector|gum-js-loop|gmain|frida-agent)/i.test(s)) {
+                    hit(@@PRIMARY_LAYER@@, 'frida line filtered from /proc read');
+                    return '\\n';
+                }
+                if (/^TracerPid:\\s*[1-9]/.test(s)) {
+                    hit(@@PRIMARY_LAYER@@, 'TracerPid masked');
+                    return 'TracerPid:\\t0\\n';
+                }
+                if (s.indexOf('ro.build.tags=test-keys') !== -1) {
+                    hit(@@PRIMARY_LAYER@@, 'build.prop test-keys filtered');
+                    return s.replace('ro.build.tags=test-keys', 'ro.build.tags=release-keys');
+                }
+            }
+            return line;
+        };
+    });
+"""
+
+_EMULATOR_BUILD_JS = """
+    safeMany(@@LAYERS@@, 'android.os.Build emulator fingerprint spoof', function () {
+        var Build = Java.use('android.os.Build');
+        var fields = {
+            PRODUCT: 'gracerltexx', MANUFACTURER: 'samsung', BRAND: 'samsung',
+            DEVICE: 'gracerlte', MODEL: 'SM-N935F', HARDWARE: 'samsungexynos8890',
+            FINGERPRINT: 'samsung/gracerltexx/gracerlte:10/QP1A.190711.020/N935FXXS4BRK2:user/release-keys'
+        };
+        Object.keys(fields).forEach(function (k) {
+            try { if (Build[k]) Build[k].value = fields[k]; } catch (e) { /* ROM locked field */ }
+        });
+        try { if (Build.TAGS) Build.TAGS.value = 'release-keys'; } catch (e) { /* ignore */ }
+        try { if (Build.TYPE) Build.TYPE.value = 'user'; } catch (e) { /* ignore */ }
+    });
+"""
+
+_INTEGRITY_INSTALLER_JS = """
+    safeMany(@@LAYERS@@, 'PackageManager installer spoof', function () {
+        var PM = Java.use('android.app.ApplicationPackageManager');
+        var orig = PM.getInstallerPackageName;
+        PM.getInstallerPackageName.implementation = function (pkg) {
+            var who = orig.call(this, pkg);
+            if (who === null || who === undefined || /unknown|adb|test|sideload/i.test(String(who))) {
+                hit(@@PRIMARY_LAYER@@, 'installer forged for ' + pkg);
+                return 'com.android.vending';
+            }
+            return who;
+        };
+    });
+"""
+
+_INTEGRITY_SIGNATURES_JS = """
+    safeMany(@@LAYERS@@, 'PackageManager.checkSignatures hook', function () {
+        var hooked = false;
+        var classes = ['android.content.pm.PackageManager', 'android.app.ApplicationPackageManager'];
+        for (var i = 0; i < classes.length; i++) {
+            try {
+                var Cls = Java.use(classes[i]);
+                if (Cls.checkSignatures) {
+                    hookAll(Cls.checkSignatures, function () {
+                        hit(@@PRIMARY_LAYER@@, 'checkSignatures -> SIGNATURE_MATCH');
+                        return 0;
+                    });
+                    hooked = true;
+                }
+            } catch (e) { /* try next class */ }
+        }
+        if (!hooked) throw new Error('checkSignatures not found');
+    });
+"""
+
+_APP_CHECKS_JS = """
+    (function () {
+        var targets = @@TARGETS@@;
+        var installed = {};
+        var attempted = {};
+        targets.forEach(function (t) {
+            var layer = t[3];
+            attempted[layer] = true;
+            try {
+                var Cls = Java.use(t[0]);
+                var method = Cls[t[1]];
+                if (!method || !method.overloads || !method.overloads.length) return;
+                var applied = 0;
+                method.overloads.forEach(function (over) {
+                    try {
+                        over.implementation = function () {
+                            hit(layer, 'app check ' + t[0] + '.' + t[1] + '() bypassed');
+                            if (t[2] === 'Z') return false;
+                            if (t[2] === 'V') return;
+                            return 0;
+                        };
+                        applied += 1;
+                    } catch (e) { /* overload not hookable */ }
+                });
+                if (applied) installed[layer] = (installed[layer] || 0) + applied;
+            } catch (e) { /* class/method not present at runtime */ }
+        });
+        Object.keys(attempted).forEach(function (layer) {
+            if (installed[layer]) emit('hook', layer, 'app checks (' + installed[layer] + ' methods)');
+            else emit('skip', layer, 'app check methods: not hookable at runtime');
+        });
+    })();
+"""
+
+_FOOTER = """
+function startDynamic() {
+    if (typeof Java === 'undefined' || !Java.available) {
+        console.log('[RASP-BUNDLE] dynamic hooks skipped: Java unavailable');
+        return;
+    }
+    var done = false;
+    var attempt = 0;
+    function run() {
+        if (done) return;
+        done = true;
+        MODULES_HERE
+        console.log('[RASP-BUNDLE] dynamic hooks installed for ' + @@LAYERS_JSON@@.join(', '));
+    }
+    function retry() {
+        if (done) return;
+        try {
+            Java.perform(function () {
+                if (done) return;
+                run();
+            });
+        } catch (e) {
+            console.log('[RASP-BUNDLE] dynamic Java.perform failed: ' + (e && e.message ? e.message : e));
+        }
+        if (!done && attempt < 12) {
+            attempt += 1;
+            setTimeout(retry, 250);
+        }
+    }
+    retry();
+}
+setImmediate(startDynamic);
+"""
+
+
+# --------------------------------------------------------------------------- plan builder
+
+_APP_METHOD_NAME_RE = re.compile(
+    r"(root|tamper|frida|hook|debug|emulat|integrity|signature|verify|check.?sign|secure|"
+    r"jail|magisk|busybox|rootbeer|detect|attest|safetynet|cloak|sandbox|bypass|pin)",
+    re.I,
+)
+_EXCLUDED_CHECK_PREFIXES = (
+    "android/", "androidx/", "java/", "javax/", "kotlin/", "kotlinx/",
+    "okhttp3/", "com/squareup/okhttp/", "com/datatheorem/trustkit/",
+    "org/conscrypt/", "com/android/org/conscrypt/", "com/scottyab/rootbeer/",
+)
+_SMALI_INVOKE_RE = re.compile(
+    r"invoke-\w+(?:/\w+)?\s+\{[^}]*\},\s*L([A-Za-z0-9_$/]+);->([A-Za-z0-9_$<>]+)\(([^)]*)\)(Z|I|B|S|V)"
+)
+
+
+def _extract_app_check_targets(analysis, layer):
+    """Find app/framework security-check method invocations in evidence files.
+
+    Only boolean/int/void returning methods with security-related names are
+    returned, so the generated hooks cannot corrupt object-returning APIs.
+    """
+    findings = (analysis.get("findings") or {}).get(layer) or {}
+    decoded = analysis.get("decoded_dir") or ""
+    files = list(findings.get("files") or [])[:20]
+    lines = []
+    for ev in findings.get("evidence") or []:
+        if isinstance(ev, dict) and ev.get("snippet"):
+            lines.append(str(ev["snippet"]))
+    if decoded and os.path.isdir(decoded):
+        for rel in files:
+            path = os.path.join(decoded, rel)
+            if not os.path.isfile(path):
+                continue
+            try:
+                with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+                    content = fh.read(200000)
+            except OSError:
+                continue
+            lines.extend(ln for ln in content.splitlines() if "invoke-" in ln)
+    targets = []
+    seen = set()
+    for line in lines:
+        for match in _SMALI_INVOKE_RE.finditer(line):
+            cls_path, method, _args, ret = match.groups()
+            if cls_path.startswith(_EXCLUDED_CHECK_PREFIXES):
+                continue
+            if not _APP_METHOD_NAME_RE.search(method):
+                continue
+            cls_name = cls_path.replace("/", ".")
+            key = (cls_name, method)
+            if key in seen:
+                continue
+            seen.add(key)
+            targets.append([cls_name, method, ret, layer])
+            if len(targets) >= 24:
+                return targets
+    return targets
+
+
+def build_hook_plan(analysis, mode="default"):
+    """Return a plan describing which dynamic hook modules apply to this analysis."""
+    layers = [l for l in (analysis.get("layers") or []) if l in SUPPORTED_LAYERS]
+    lset = list(layers)
+    modules = []
+    minimal = mode == "minimal"
+
+    def add(mid, tag_layers, label, description):
+        tag_layers = [l for l in tag_layers if l in lset]
+        if tag_layers:
+            modules.append({
+                "id": mid,
+                "layers": tag_layers,
+                "label": label,
+                "description": description,
+            })
+
+    root = "Root / Tamper" in lset
+    hook = "Hooking / Instrumentation" in lset
+    debug = "Debugger" in lset
+    emu = "Emulator" in lset
+    integ = "Integrity / Signature" in lset
+
+    inds = {layer: _indicators(analysis, layer) for layer in layers}
+    root_inds = inds.get(root and "Root / Tamper" or "", set())
+    hook_inds = inds.get("Hooking / Instrumentation", set())
+    dbg_inds = inds.get("Debugger", set())
+    emu_inds = inds.get("Emulator", set())
+    int_inds = inds.get("Integrity / Signature", set())
+
+    # --- baseline hooks (also used by minimal mode) ---
+    if root or hook:
+        add(
+            "file_exists",
+            [l for l in ("Root / Tamper", "Hooking / Instrumentation") if l in lset],
+            "File.exists path filter",
+            "Hide root/hook artifact paths only when the app checks them via File.exists.",
+        )
+    if root or emu:
+        add(
+            "system_props",
+            [l for l in ("Root / Tamper", "Emulator") if l in lset],
+            "SystemProperties.get targeted spoof",
+            "Only spoof known root/emulator property keys; all other keys pass through.",
+        )
+    if debug:
+        add(
+            "debug_flags",
+            ["Debugger"],
+            "android.os.Debug flags",
+            "Return false from isDebuggerConnected()/waitingForDebugger().",
+        )
+    if hook:
+        add(
+            "class_hide",
+            ["Hooking / Instrumentation"],
+            "Class.forName/ClassLoader hide",
+            "Hide Xposed/Substrate/Frida class lookups.",
+        )
+    if integ:
+        add(
+            "integrity_installer",
+            ["Integrity / Signature"],
+            "Installer spoof (getInstallerPackageName)",
+            "Report Play Store as installer for sideloaded/unknown installs.",
+        )
+        if not minimal and _has_any(int_inds, ("signature", "checkSignatures", "GET_SIGNATURES", "GET_SIGNING_CERTIFICATES")):
+            add(
+                "integrity_signatures",
+                ["Integrity / Signature"],
+                "checkSignatures -> SIGNATURE_MATCH",
+                "Return SIGNATURE_MATCH (0) for app signature checks.",
+            )
+
+    if not minimal:
+        check_targets = []
+        for layer in layers:
+            check_targets.extend(_extract_app_check_targets(analysis, layer))
+        if check_targets:
+            check_layers = []
+            for target in check_targets:
+                if target[3] not in check_layers:
+                    check_layers.append(target[3])
+            modules.append({
+                "id": "app_checks",
+                "layers": check_layers,
+                "label": f"App check method hooks ({len(check_targets)})",
+                "description": "Hook app security-check methods found in evidence (boolean/int/void returns only): "
+                + ", ".join(f"{t[0]}.{t[1]}" for t in check_targets[:6]),
+                "targets": check_targets,
+            })
+
+    if minimal:
+        for m in modules:
+            m["minimal"] = True
+        return {
+            "layers": layers,
+            "mode": "minimal",
+            "modules": modules,
+            "indicators": {k: sorted(v) for k, v in inds.items() if v},
+        }
+
+    # --- targeted/optional hooks selected from indicators/evidence ---
+    if root and _has_any(root_inds, ("RootBeer", "su binary", "busybox", "superuser", "test-keys", "build tags")):
+        add(
+            "runtime_exec",
+            ["Root / Tamper"],
+            "Runtime.exec root-probe filter",
+            "Only replace commands that are root probes (su/busybox/magisk/root props) with /system/bin/true.",
+        )
+        add(
+            "process_builder",
+            ["Root / Tamper"],
+            "ProcessBuilder root-probe filter",
+            "Filter root-probe command lists only; normal app commands are untouched.",
+        )
+    if (root and _has_any(root_inds, ("superuser", "RootBeer"))) or (
+        hook and _has_any(hook_inds, ("frida", "Xposed", "Substrate"))
+    ):
+        tag = []
+        if root and _has_any(root_inds, ("superuser", "RootBeer")):
+            tag.append("Root / Tamper")
+        if hook and _has_any(hook_inds, ("frida", "Xposed", "Substrate")):
+            tag.append("Hooking / Instrumentation")
+        add(
+            "package_hide",
+            tag,
+            "PackageManager root/hook package hiding",
+            "Hide known root/hook packages from getPackageInfo/getInstalledPackages.",
+        )
+    if root and ("RootBeer" in root_inds or "rootbeer" in _evidence_text(analysis, "Root / Tamper")):
+        add(
+            "rootbeer",
+            ["Root / Tamper"],
+            "RootBeer SDK hooks",
+            "Return false from RootBeer check methods when the RootBeer SDK is present.",
+        )
+    if emu:
+        add(
+            "emulator_build",
+            ["Emulator"],
+            "Build fingerprint spoof",
+            "Spoof Build fields to a physical Samsung device fingerprint.",
+        )
+
+    br_layers = []
+    if debug and _has_any(dbg_inds, ("TracerPid", "ptrace", "maps scan")):
+        br_layers.append("Debugger")
+    if hook and _has_any(hook_inds, ("frida", "maps scan", "Xposed", "Substrate", "stack")):
+        br_layers.append("Hooking / Instrumentation")
+    if root and _has_any(root_inds, ("test-keys", "build tags", "su binary", "busybox")):
+        br_layers.append("Root / Tamper")
+    if br_layers:
+        add(
+            "buffered_reader",
+            br_layers,
+            "BufferedReader.readLine filter",
+            "Filter TracerPid / frida lines and build.prop test-keys from Java stream reads.",
+        )
+
+    return {
+        "layers": layers,
+        "mode": "default",
+        "modules": modules,
+        "indicators": {k: sorted(v) for k, v in inds.items() if v},
+    }
+
+
+def _js_block(module_id, layers, targets=None):
+    """Render a module's JS with its layers injected."""
+    if not layers:
+        return ""
+    primary = layers[0]
+    if module_id == "app_checks":
+        return (
+            _APP_CHECKS_JS
+            .replace("@@TARGETS@@", json.dumps(targets or []))
+            .replace("@@PRIMARY_LAYER@@", json.dumps(primary))
+        )
+    if module_id == "file_exists":
+        return _FILE_EXISTS_JS.replace("@@LAYERS@@", json.dumps(layers)).replace(
+            "@@PRIMARY_LAYER@@", json.dumps(primary)
+        )
+    if module_id == "system_props":
+        spoof = {}
+        if "Root / Tamper" in layers:
+            spoof.update(ROOT_PROPS)
+        if "Emulator" in layers:
+            for k, v in EMU_PROPS.items():
+                if k not in spoof:
+                    spoof[k] = v
+        return (
+            _SYSTEM_PROPS_JS
+            .replace("@@LAYERS@@", json.dumps(layers))
+            .replace("@@PRIMARY_LAYER@@", json.dumps(primary))
+            .replace("@@SPOOF@@", json.dumps(spoof))
+        )
+    simple = {
+        "debug_flags": _DEBUG_FLAGS_JS,
+        "class_hide": _CLASS_HIDE_JS,
+        "runtime_exec": _RUNTIME_EXEC_JS,
+        "process_builder": _PROCESS_BUILDER_JS,
+        "package_hide": _PACKAGE_HIDE_JS,
+        "rootbeer": _ROOTBEER_JS,
+        "buffered_reader": _BUFFERED_READER_JS,
+        "emulator_build": _EMULATOR_BUILD_JS,
+        "integrity_installer": _INTEGRITY_INSTALLER_JS,
+        "integrity_signatures": _INTEGRITY_SIGNATURES_JS,
+    }
+    block = simple.get(module_id, "")
+    return (
+        block
+        .replace("@@LAYERS@@", json.dumps(layers))
+        .replace("@@PRIMARY_LAYER@@", json.dumps(primary))
+    )
+
+
+def generate(analysis, mode="default"):
+    """Build the hook plan and JS source for an analysis (mode: default|minimal)."""
+    plan = build_hook_plan(analysis, mode=mode)
+    mods = list(plan["modules"])
+    rendered = [
+        _js_block(mod["id"], mod["layers"], targets=mod.get("targets"))
+        for mod in mods
+    ]
+
+    layers = plan["layers"]
+    generated_at = analysis.get("created_at") or ""
+    preamble = (
+        _PREAMBLE
+        .replace("{generated_at}", str(generated_at))
+        .replace("{layers_text}", ", ".join(layers) or "none")
+        .replace("{modules_text}", ", ".join(m["id"] for m in mods) or "none")
+    )
+    footer = _FOOTER.replace("MODULES_HERE", "\n".join(x for x in rendered if x))
+    footer = footer.replace("@@LAYERS_JSON@@", json.dumps(layers))
+    plan_public = {
+        "layers": layers,
+        "mode": plan["mode"],
+        "modules": [
+            {
+                "id": m["id"],
+                "layers": m["layers"],
+                "label": m["label"],
+                "description": m["description"],
+                **({"targets": len(m["targets"])} if m.get("targets") else {}),
+            }
+            for m in mods
+        ],
+        "indicators": plan.get("indicators") or {},
+    }
+    # never expose the internal _rendered flag
+    return plan_public, preamble + footer
