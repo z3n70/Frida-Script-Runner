@@ -461,10 +461,16 @@ def _decode_apk(apk_path, out_dir, verbose=False):
     from sslpindetect import SSLPinDetector
 
     detector = SSLPinDetector()
-    if not detector.apktool_path:
-        raise RuntimeError("Apktool not found. Install apktool or add it to PATH.")
     os.makedirs(out_dir, exist_ok=True)
-    detector.decompile_apk(apk_path, out_dir, use_no_res=True, verbose=verbose)
+    if not detector.apktool_path:
+        # Deep REA/Craft analysis still works directly on the APK/DEX, so
+        # apktool is optional (enables smali + decoded resource evidence).
+        log_to_fsr_logs("[RASP] apktool not found; continuing with APK-level analysis")
+        return out_dir
+    try:
+        detector.decompile_apk(apk_path, out_dir, use_no_res=True, verbose=verbose)
+    except Exception as exc:
+        log_to_fsr_logs(f"[RASP] apktool decode failed: {exc}; continuing with APK-level analysis")
     return out_dir
 
 
@@ -1407,6 +1413,10 @@ def rasp_analyze():
         mcp_info = None
         use_mcp = request.form.get("use_mcp", "false").lower() in ("true", "1", "yes")
         if use_mcp:
+            from fsr import rasp_deep
+
+            deep = rasp_deep.deep_analyze(analysis, engine="deep", abi=abi)
+            _merge_deep_layers(analysis, deep)
             mcp_info = enrich_analysis(analysis, timeout=120, use_mcp=True)
             _merge_mcp_layers(analysis, mcp_info)
             findings = analysis.get("findings") or findings
@@ -1437,7 +1447,10 @@ def rasp_analyze():
                     "detected": "SSL Pinning" in (layers or []),
                     "count": ssl_findings.get("count", 0),
                     "indicators": ssl_findings.get("indicators", []),
+                    "pins": ((analysis.get("deep") or {}).get("ssl") or {}).get("pins") or [],
+                    "pinned_domains": ((analysis.get("deep") or {}).get("ssl") or {}).get("pinned_domains") or [],
                 },
+                "deep": _deep_public(analysis) if use_mcp else None,
                 "mcp": None if mcp_info is None else {
                     "used": bool(mcp_info.get("used")),
                     "engines": mcp_info.get("engines") or [],
@@ -1727,16 +1740,27 @@ def _do_native(analysis, engine="native", abi=None):
         result = _craft_full_analysis(analysis, libs)
         result["notes"] = notes + (result.get("notes") or [])
     elif engine in ("rea+craft", "smart"):
+        from fsr import rasp_deep
+
         rea_res = _rea_full_analysis(analysis, libs)
         craft_res = _craft_full_analysis(analysis, libs)
-        merged = _merge_engine_layers(rea_res.get("layers"), craft_res.get("layers"))
+        deep = rasp_deep.deep_analyze(analysis, engine="deep", abi=abi)
+        analysis["deep"] = deep
+        deep_layers = {
+            layer: {"indicators": entry.get("indicators") or []}
+            for layer, entry in (deep.get("layers") or {}).items()
+        }
+        merged = _merge_engine_layers(
+            rea_res.get("layers"), craft_res.get("layers"), deep_layers
+        )
         result = {
             "engine": engine,
             "available": rea_res.get("available") or craft_res.get("available"),
             "layers": merged,
             "rea": rea_res,
             "craft_anything": craft_res,
-            "notes": notes + (rea_res.get("notes") or []) + (craft_res.get("notes") or []),
+            "deep": rasp_deep.deep_public(deep),
+            "notes": notes + (rea_res.get("notes") or []) + (craft_res.get("notes") or []) + (deep.get("notes") or []),
         }
     elif engine == "both":
         rea_res = _rea_full_analysis(analysis, libs)
@@ -1753,15 +1777,45 @@ def _do_native(analysis, engine="native", abi=None):
             "ghidra": ghidra_res,
             "notes": notes + (rea_res.get("notes") or []) + (ghidra_res.get("notes") or []),
         }
+    elif engine == "deep":
+        from fsr import rasp_deep
+
+        deep = rasp_deep.deep_analyze(analysis, engine="deep", abi=abi)
+        deep_layers = {
+            layer: {"indicators": entry.get("indicators") or []}
+            for layer, entry in (deep.get("layers") or {}).items()
+        }
+        analysis["deep"] = deep
+        result = {
+            "engine": "deep",
+            "available": bool(deep.get("engines")),
+            "layers": deep_layers,
+            "libraries": [os.path.basename(l) for l in libs],
+            "deep": rasp_deep.deep_public(deep),
+            "notes": notes + [
+                f"Deep analysis: engines={', '.join(deep.get('engines') or []) or 'none'}, "
+                f"targets={len(deep.get('targets') or [])}"
+            ] + (deep.get("notes") or []),
+        }
+        if deep.get("error"):
+            result["notes"].append(f"Deep analysis error: {deep['error']}")
     elif engine in ("all", "mcp"):
+        from fsr import rasp_deep
+
         rea_res = _rea_full_analysis(analysis, libs)
         ghidra_res = _ghidra_native_analysis(libs) if libs else {
             "engine": "ghidra", "available": _ghidra_available(), "layers": {},
             "libraries": [], "notes": ["Ghidra native analysis needs native .so libraries"],
         }
         craft_res = _craft_full_analysis(analysis, libs)
+        deep = rasp_deep.deep_analyze(analysis, engine="deep", abi=abi)
+        analysis["deep"] = deep
+        deep_layers = {
+            layer: {"indicators": entry.get("indicators") or []}
+            for layer, entry in (deep.get("layers") or {}).items()
+        }
         merged = _merge_engine_layers(
-            rea_res.get("layers"), ghidra_res.get("layers"), craft_res.get("layers")
+            rea_res.get("layers"), ghidra_res.get("layers"), craft_res.get("layers"), deep_layers
         )
         result = {
             "engine": engine,
@@ -1774,11 +1828,13 @@ def _do_native(analysis, engine="native", abi=None):
             "rea": rea_res,
             "ghidra": ghidra_res,
             "craft_anything": craft_res,
+            "deep": rasp_deep.deep_public(deep),
             "notes": (
                 notes
                 + (rea_res.get("notes") or [])
                 + (ghidra_res.get("notes") or [])
                 + (craft_res.get("notes") or [])
+                + (deep.get("notes") or [])
             ),
         }
     else:
@@ -1797,16 +1853,63 @@ def _do_native(analysis, engine="native", abi=None):
     result["abi"] = abi
     result["requested_abi"] = requested_abi
     result["libraries"] = result.get("libraries") or [os.path.basename(l) for l in libs]
+    deep_full = analysis.get("deep")
+    old_layers = set(analysis.get("layers") or [])
+    deep_added = []
+    if isinstance(deep_full, dict) and deep_full.get("layers"):
+        deep_added = _merge_deep_layers(analysis, deep_full)
     analysis["native_analysis"] = {"engine": engine, "result": result, "at": time.time()}
     merged = _merge_engine_layers(analysis.get("findings"), result.get("layers"))
     result["combined_layers"] = merged
-    new_layers = sorted(set(merged) - set(analysis.get("layers") or []))
+    weak_set = set(analysis.get("weak_layers") or [])
+    new_layers = sorted(
+        ((set(merged) | set(deep_added)) - old_layers) - weak_set
+    )
     if new_layers:
-        analysis["layers"] = sorted(set(analysis.get("layers") or []) | set(merged))
+        analysis["layers"] = sorted(set(analysis.get("layers") or []) | set(new_layers))
         result["new_layers"] = new_layers
         log_to_fsr_logs(f"[RASP] native analysis added layers: {', '.join(new_layers)}")
     _save_analysis(analysis)
     return result
+
+
+def _deep_public(analysis):
+    from fsr import rasp_deep
+
+    return rasp_deep.deep_public(analysis.get("deep"))
+
+
+def _merge_deep_layers(analysis, deep):
+    """Fold deep REA/Craft/Ghidra/artifact evidence into findings + layers."""
+    if not isinstance(deep, dict):
+        return []
+    layers = deep.get("layers") or {}
+    findings = analysis.setdefault("findings", {})
+    for layer, data in layers.items():
+        entry = findings.setdefault(layer, {"count": 0, "indicators": set(), "files": [], "evidence": []})
+        if isinstance(entry.get("indicators"), list):
+            entry["indicators"] = set(entry["indicators"])
+        for ind in data.get("indicators") or []:
+            entry["indicators"].add(ind)
+        entry["indicators"] = sorted(entry["indicators"])
+        entry["count"] = max(entry.get("count", 0), len(entry.get("indicators") or []))
+        entry.setdefault("deep_evidence", [])
+        for ev in data.get("evidence") or []:
+            if len(entry["deep_evidence"]) < 12 and ev not in entry["deep_evidence"]:
+                entry["deep_evidence"].append(ev)
+        entry.setdefault("mcp_evidence", [])
+        for ev in data.get("evidence") or []:
+            if len(entry["mcp_evidence"]) < 8 and ev not in entry["mcp_evidence"]:
+                entry["mcp_evidence"].append(ev)
+        entry.setdefault("evidence", [])
+        entry.setdefault("files", [])
+        entry["score"] = max(entry.get("score", 0), _layer_score(layer, entry))
+    active, weak = _classify(findings)
+    old_layers = set(analysis.get("layers") or [])
+    analysis["layers"] = active
+    analysis["weak_layers"] = weak
+    analysis["deep"] = deep
+    return sorted(set(active) - old_layers)
 
 
 def _merge_mcp_layers(analysis, mcp_info):
@@ -2047,10 +2150,13 @@ def _run_pipeline_locked(package=None, apk_path=None, engine="native", abi="arm6
     # 3 analyze (REA / Ghidra / Craft) - REA & Craft also run APK-level when no .so
     engine_key = (engine or "native").strip().lower()
     can_analyze_apk = engine_key in (
-        "rea", "craft", "craft-anything", "rea+craft", "smart", "all", "mcp", "both"
+        "rea", "craft", "craft-anything", "rea+craft", "smart", "all", "mcp", "both", "deep"
     )
     if libs or can_analyze_apk:
         native = _do_native(analysis, engine=engine, abi=abi)
+        deep_res = native.get("deep")
+        if deep_res:
+            _merge_deep_layers(analysis, analysis.get("deep") or {})
         step(
             "analyze",
             "ok",
@@ -2138,7 +2244,10 @@ def _run_pipeline_locked(package=None, apk_path=None, engine="native", abi="arm6
             "scripts": ssl_scripts,
             "count": ssl_findings.get("count", 0),
             "indicators": ssl_findings.get("indicators", []),
+            "pins": ((analysis.get("deep") or {}).get("ssl") or {}).get("pins") or [],
+            "pinned_domains": ((analysis.get("deep") or {}).get("ssl") or {}).get("pinned_domains") or [],
         },
+        "deep": _deep_public(analysis),
         "steps": steps,
     }
 
@@ -2364,6 +2473,7 @@ def rasp_analysis_state(analysis_id):
             "success": True,
             "analysis": analysis,
             "recommended_scripts": _recommended_scripts(analysis.get("layers")),
+            "deep": _deep_public(analysis),
             "preflight": _preflight(analysis.get("package") or analysis.get("target")),
         }
     )
@@ -2462,6 +2572,13 @@ def rasp_native_analysis(analysis_id):
     abi = (payload.get("abi") or analysis.get("abi") or "arm64-v8a").strip()
     result = _do_native(analysis, engine=engine, abi=abi)
     if payload.get("use_mcp", True):
+        if not result.get("deep"):
+            from fsr import rasp_deep
+
+            deep = rasp_deep.deep_analyze(analysis, engine=engine, abi=abi)
+            added_deep = _merge_deep_layers(analysis, deep)
+            result["deep"] = rasp_deep.deep_public(deep)
+            result["new_layers"] = sorted(set(result.get("new_layers") or []) | set(added_deep))
         mcp_info = enrich_analysis(
             analysis,
             web_targets=payload.get("web_targets"),

@@ -45,19 +45,54 @@ EMU_PROPS = {
 
 
 def _indicators(analysis, layer):
-    """Collect indicator names from smali findings, native analysis and MCP."""
+    """Collect indicator names from smali findings, deep/native analysis and MCP."""
     inds = set()
     sources = [
         (analysis.get("findings") or {}).get(layer),
         ((analysis.get("mcp") or {}).get("layers") or {}).get(layer),
         (((analysis.get("native_analysis") or {}).get("result") or {}).get("layers") or {}).get(layer),
+        ((analysis.get("deep") or {}).get("layers") or {}).get(layer),
     ]
+    ssl_deep = ((analysis.get("deep") or {}).get("ssl") or {})
+    if layer == "SSL Pinning" and isinstance(ssl_deep, dict):
+        if ssl_deep.get("pins") or ssl_deep.get("pinned_domains") or ssl_deep.get("network_security_config"):
+            inds.add("Network Security Config")
+        if ssl_deep.get("flutter"):
+            inds.add("Flutter / native TLS")
+        if ssl_deep.get("okhttp"):
+            inds.add("OkHttp CertificatePinner")
+        if ssl_deep.get("trustkit"):
+            inds.add("TrustKit")
+        if ssl_deep.get("custom_trustmanager") or ssl_deep.get("hostname_verifier"):
+            inds.add("TrustManager / HostnameVerifier")
     for src in sources:
         if not isinstance(src, dict):
             continue
         for ind in src.get("indicators") or []:
             inds.add(str(ind))
     return inds
+
+
+def _deep_targets(analysis):
+    """Confirmed [class, method, ret, layer] targets from the deep analysis pass."""
+    deep = analysis.get("deep") or {}
+    out = []
+    seen = set()
+    for raw in deep.get("targets") or []:
+        if not isinstance(raw, (list, tuple)) or len(raw) < 4:
+            continue
+        cls = str(raw[0] or "").lstrip("L").rstrip(";").replace("/", ".")
+        method = str(raw[1] or "")
+        ret = str(raw[2] or "").upper()[:1]
+        layer = str(raw[3] or "")
+        if not cls or not method or ret not in ("Z", "I", "B", "S", "V"):
+            continue
+        key = (cls, method)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append([cls, method, ret, layer])
+    return out
 
 
 def _has_any(indicators, needles):
@@ -553,6 +588,38 @@ _SSL_NATIVE_JS = """
             }
         });
     });
+    safeMany(['SSL Pinning'], 'native X509_verify_cert -> 1', function () {
+        var addr = findExport('X509_verify_cert');
+        if (!addr) throw new Error('X509_verify_cert not found');
+        Interceptor.attach(addr, {
+            onLeave: function (retval) {
+                try { retval.replace(ptr(1)); hit('SSL Pinning', 'X509_verify_cert -> 1'); } catch (e) { /* ignore */ }
+            }
+        });
+    });
+    safeMany(['SSL Pinning'], 'native X509_STORE_CTX_get_error -> 0', function () {
+        var addr = findExport('X509_STORE_CTX_get_error');
+        if (!addr) throw new Error('X509_STORE_CTX_get_error not found');
+        Interceptor.attach(addr, {
+            onLeave: function (retval) {
+                try { retval.replace(ptr(0)); } catch (e) { /* ignore */ }
+            }
+        });
+    });
+    safeMany(['SSL Pinning'], 'native SSL_CTX_set_custom_verify bypass', function () {
+        var addr = findExport('SSL_CTX_set_custom_verify');
+        if (!addr) throw new Error('SSL_CTX_set_custom_verify not found');
+        var okCb = new NativeCallback(function (ssl, state, outAlert) {
+            try { hit('SSL Pinning', 'custom_verify callback -> ok'); } catch (e) { /* ignore */ }
+            return 0;
+        }, 'int', ['pointer', 'int', 'pointer']);
+        Interceptor.attach(addr, {
+            onEnter: function (args) {
+                try { args[1] = okCb; } catch (e) { /* ignore */ }
+            }
+        });
+        hit('SSL Pinning', 'SSL_CTX_set_custom_verify callback patched');
+    });
 """
 
 _NATIVE_EXIT_GUARD_JS = """
@@ -662,6 +729,13 @@ _APP_CHECKS_JS = """
         var targets = @@TARGETS@@;
         var installed = {};
         var attempted = {};
+        function isSslLayer(layer) { return layer === 'SSL Pinning'; }
+        var PRIORITY = /^(checkServerTrusted|checkClientTrusted|onReceivedSslError|verify|isRooted|isDeviceRooted|isRootedWithBusyBoxCheck|detectRootManagementApps|checkSuExists|checkForBinary|detectFrida|isDebuggerConnected|waitingForDebugger|onCreate|attachBaseContext|init)/;
+        targets = targets.slice().sort(function (a, b) {
+            var pa = PRIORITY.test(a[1]) ? 0 : 1;
+            var pb = PRIORITY.test(b[1]) ? 0 : 1;
+            return pa - pb;
+        });
         targets.forEach(function (t) {
             var layer = t[3];
             attempted[layer] = true;
@@ -674,6 +748,19 @@ _APP_CHECKS_JS = """
                     try {
                         over.implementation = function () {
                             hit(layer, 'app check ' + t[0] + '.' + t[1] + '() bypassed');
+                            if (t[1] === 'onReceivedSslError') {
+                                try {
+                                    var args = Array.prototype.slice.call(arguments);
+                                    for (var i = 0; i < args.length; i++) {
+                                        if (args[i] && typeof args[i].proceed === 'function') { args[i].proceed(); break; }
+                                    }
+                                } catch (e) { /* ignore */ }
+                            }
+                            if (isSslLayer(layer)) {
+                                if (t[2] === 'Z') return true;
+                                if (t[2] === 'V') return;
+                                return 1;
+                            }
                             if (t[2] === 'Z') return false;
                             if (t[2] === 'V') return;
                             return 0;
@@ -739,6 +826,9 @@ _EXCLUDED_CHECK_PREFIXES = (
     "android/", "androidx/", "java/", "javax/", "kotlin/", "kotlinx/",
     "okhttp3/", "com/squareup/okhttp/", "com/datatheorem/trustkit/",
     "org/conscrypt/", "com/android/org/conscrypt/", "com/scottyab/rootbeer/",
+    "de/robv/android/xposed/", "com/saurik/substrate/", "org/lsposed/",
+    "com/applovin/", "com/tencent/", "com/iab/", "com/mbridge/",
+    "com/adcolony/", "com/appsflyer/", "io/flutter/",
 )
 _SMALI_INVOKE_RE = re.compile(
     r"invoke-\w+(?:/\w+)?\s+\{[^}]*\},\s*L([A-Za-z0-9_$/]+);->([A-Za-z0-9_$<>]+)\(([^)]*)\)(Z|I|B|S|V)"
@@ -953,6 +1043,21 @@ def build_hook_plan(analysis, mode="default"):
             check_targets.extend(_extract_app_check_targets(analysis, layer))
         ssl_tm_targets = _extract_ssl_trustmanager_methods(analysis) if ssl else []
         check_targets.extend(ssl_tm_targets)
+        # Confirmed deep targets (Craft class-show / smali) take priority.
+        deep_targets = _deep_targets(analysis)
+        if deep_targets:
+            seen = {(t[0], t[1]) for t in check_targets}
+            prioritized = []
+            for t in deep_targets:
+                if t[3] not in layers:
+                    continue
+                key = (t[0], t[1])
+                if key in seen:
+                    continue
+                seen.add(key)
+                prioritized.append(t)
+            check_targets = prioritized + check_targets
+        check_targets = check_targets[:64]
         if check_targets:
             check_layers = []
             for target in check_targets:

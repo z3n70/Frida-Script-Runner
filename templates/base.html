@@ -1,4 +1,4 @@
-{% set css_version = 'obs-20261224-2' %}
+{% set css_version = 'obs-20261225-1' %}
 <!DOCTYPE html>
 <html lang="en" data-theme="dark" data-bs-theme="dark">
 
@@ -46,7 +46,8 @@
     <a class="obs-skip" href="#workspace">Skip to content</a>
     <nav aria-label="Main navigation" class="navbar navbar-expand-lg obs-nav">
         <div class="container-fluid px-3">
-            <a class="navbar-brand d-flex align-items-center" href="{{ url_for('index') }}">
+            <a class="navbar-brand d-flex align-items-center" href="{{ url_for('rasp_page') }}"
+               title="Start · RASP Bypass">
                 <img src="{{ url_for('static', filename='img/fsr_logo.png') }}" alt="FSR" width="26" height="26"
                     class="me-2">
                 <span>Frida Script Runner</span>
@@ -58,19 +59,31 @@
                 <span class="navbar-toggler-icon"></span>
             </button>
             <div class="collapse navbar-collapse" id="fsrNavbar">
-                <ul class="navbar-nav w-100 mb-2 mb-lg-0">
+                <div class="obs-nav-groups w-100 mb-2 mb-lg-0">
                     {% for group, links in sidebar_groups %}
-                    <li class="obs-section">{{ group }}</li>
+                    {% set group_ns = namespace(active=false) %}
                     {% for endpoint, icon, label in links %}
-                    <li class="nav-item" title="{{ label }}">
-                        <a class="nav-link{% if request.endpoint == endpoint %} active{% endif %}" {% if
-                            request.endpoint==endpoint %}aria-current="page" {% endif %} href="{{ url_for(endpoint) }}">
-                            <i class="bi bi-{{ icon }}" aria-hidden="true"></i> <span class="obs-link-text">{{ label }}</span>
-                        </a>
-                    </li>
+                        {% if request.endpoint == endpoint %}{% set group_ns.active = true %}{% endif %}
                     {% endfor %}
+                    <details class="obs-group" data-group="{{ group }}"{% if group_ns.active or loop.first %} open{% endif %}>
+                        <summary class="obs-section" title="{{ group }}">
+                            <span class="obs-group-title">{{ group }}</span>
+                            <i class="bi bi-chevron-down obs-section-caret" aria-hidden="true"></i>
+                        </summary>
+                        <ul class="navbar-nav obs-group-links">
+                            {% for endpoint, icon, label in links %}
+                            <li class="nav-item" title="{{ label }}">
+                                <a class="nav-link{% if request.endpoint == endpoint %} active{% endif %}{% if endpoint == 'rasp_page' %} obs-nav-start{% endif %}"
+                                   {% if request.endpoint == endpoint %}aria-current="page" {% endif %}
+                                   href="{{ url_for(endpoint) }}">
+                                    <i class="bi bi-{{ icon }}" aria-hidden="true"></i> <span class="obs-link-text">{{ label }}</span>
+                                </a>
+                            </li>
+                            {% endfor %}
+                        </ul>
+                    </details>
                     {% endfor %}
-                </ul>
+                </div>
                 <div class="obs-rail-footer">
                     <a class="obs-cmd-trigger text-decoration-none mb-2" target="_blank" rel="noopener noreferrer"
                        href="{{ url_for('static', filename='workspace.html') }}" aria-label="Open workspace in a new tab"
@@ -165,15 +178,32 @@
             const rail = document.querySelector('.obs-nav');
             const toggle = document.getElementById('railToggle');
             const desktop = matchMedia('(min-width: 992px)');
+            const groups = Array.from(document.querySelectorAll('.obs-group'));
+            function syncGroups() {
+                const compact = root.dataset.sidebar === 'compact';
+                groups.forEach((group) => {
+                    if (compact) {
+                        if (group.dataset.prevOpen === undefined) {
+                            group.dataset.prevOpen = group.open ? '1' : '0';
+                        }
+                        group.open = true;
+                    } else if (group.dataset.prevOpen !== undefined) {
+                        group.open = group.dataset.prevOpen === '1';
+                        delete group.dataset.prevOpen;
+                    }
+                });
+            }
             function syncButton() {
                 const compact = root.dataset.sidebar === 'compact';
                 toggle.setAttribute('aria-pressed', String(compact));
                 toggle.title = compact ? 'Expand sidebar' : 'Collapse sidebar';
             }
+            syncGroups();
             syncButton();
             toggle.addEventListener('click', () => {
                 const mode = root.dataset.sidebar === 'compact' ? 'full' : 'compact';
                 root.dataset.sidebar = mode;
+                syncGroups();
                 syncButton();
                 try { localStorage.setItem('fsr.sidebar', mode); } catch {}
                 window.dispatchEvent(new Event('resize'));

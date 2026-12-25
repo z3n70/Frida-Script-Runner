@@ -98,6 +98,56 @@ class DynamicHookPlanTest(unittest.TestCase):
         self.assertIn("detectFrida", js)
         self.assertNotIn("getSignature", js)
 
+    def test_deep_targets_and_ssl_flags_feed_hook_plan(self):
+        analysis = {
+            "id": "r5",
+            "layers": ["SSL Pinning", "Root / Tamper"],
+            "findings": {
+                "Root / Tamper": {"indicators": ["su binary paths"]},
+                "SSL Pinning": {"indicators": ["Network Security Config"]},
+            },
+            "deep": {
+                "engines": ["rea", "craft-anything"],
+                "targets": [
+                    ["com.victim.Net.Pinner", "checkServerTrusted", "V", "SSL Pinning"],
+                    ["com.victim.Net.Pinner", "verify", "Z", "SSL Pinning"],
+                    ["com.victim.RootChecker", "isRooted", "Z", "Root / Tamper"],
+                    ["com.victim.Bad", "getSignature", "L", "Integrity / Signature"],
+                ],
+                "ssl": {
+                    "detected": True,
+                    "pins": [{"digest": "SHA-256", "value": "AAA"}],
+                    "pinned_domains": ["api.victim.com"],
+                    "flutter": True,
+                    "custom_trustmanager": True,
+                    "hostname_verifier": True,
+                },
+            },
+        }
+        plan, js = rasp_dynamic.generate(analysis)
+        mods = {m["id"]: m for m in plan["modules"]}
+        app = mods.get("app_checks")
+        self.assertIsNotNone(app)
+        self.assertEqual(app.get("targets"), 3)
+        self.assertIn("com.victim.Net.Pinner", js)
+        self.assertIn("isRooted", js)
+        self.assertNotIn("getSignature", js)
+        self.assertIn("ssl_webview", mods)
+        self.assertIn("ssl_native", mods)
+        self.assertIn("ssl_hostname", mods)
+        # boolean SSL verify must return true, root checks false
+        self.assertIn("isSslLayer(layer)", js)
+        self.assertIn("return true", js)
+        self.assertIn("native SSL_CTX_set_custom_verify bypass", js)
+        fh = tempfile.NamedTemporaryFile("w", suffix=".js", delete=False)
+        try:
+            fh.write(js)
+            fh.close()
+            proc = subprocess.run(["node", "--check", fh.name], capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 0, proc.stderr[:400])
+        finally:
+            os.unlink(fh.name)
+
     def test_generated_js_passes_node_syntax_check(self):
         analysis = {
             "id": "r4",

@@ -70,6 +70,8 @@
     ai: null,
     gap: null,
     hookPlan: null,
+    deep: null,
+    step: 1,
   };
 
   /* ---------------- shared UI helpers ---------------- */
@@ -80,13 +82,32 @@
   }
   function clearFeedback() { feedback.classList.add('d-none'); }
 
+  const STEP_HINTS = {
+    1: 'Step 1 dari 5 · pilih target',
+    2: 'Step 2 dari 5 · deteksi layer RASP & SSL',
+    3: 'Step 3 dari 5 · analisis dalam (REA/Craft/MCP)',
+    4: 'Step 4 dari 5 · build bypass bundle',
+    5: 'Step 5 dari 5 · verifikasi gate + traffic',
+  };
+
   function setStep(n) {
+    const step = Math.max(1, Math.min(5, Number(n) || 1));
+    state.step = step;
     document.querySelectorAll('#raspStepper [data-step]').forEach((el) => {
-      const step = Number(el.dataset.step);
-      el.className = step < n ? 'badge text-bg-success'
-        : step === n ? 'badge text-bg-primary'
-        : 'badge text-bg-secondary';
+      const s = Number(el.dataset.step);
+      el.classList.toggle('is-active', s === step);
+      el.classList.toggle('is-done', s < step);
+      el.setAttribute('aria-selected', s === step ? 'true' : 'false');
     });
+    document.querySelectorAll('.rasp-panel[data-step-panel]').forEach((panel) => {
+      panel.classList.toggle('is-active', Number(panel.dataset.stepPanel) === step);
+    });
+    const prevBtn = $('raspPrevBtn');
+    const nextBtn = $('raspNextBtn');
+    if (prevBtn) prevBtn.disabled = step <= 1;
+    if (nextBtn) nextBtn.classList.toggle('d-none', step >= 5);
+    const hint = $('raspStepHint');
+    if (hint) hint.textContent = STEP_HINTS[step] || '';
   }
 
   function logTo(pre, line) {
@@ -102,6 +123,92 @@
     return String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({
       '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
     }[c]));
+  }
+
+  function renderDeep(deep) {
+    const box = $('raspDeepSummary');
+    if (!box) return;
+    if (!deep || typeof deep !== 'object') {
+      box.classList.add('d-none');
+      box.innerHTML = '';
+      return;
+    }
+    state.deep = deep;
+    box.classList.remove('d-none');
+    const ssl = deep.ssl || {};
+    const dex = deep.dex || {};
+    const manifest = deep.manifest || {};
+    const runtime = deep.runtime || {};
+    const targets = deep.targets || [];
+    const nsc = deep.network_security_config || {};
+    const engines = deep.engines || [];
+    const escList = (arr, cls) => (arr || []).slice(0, 8).map((x) => `<span class="badge ${cls || 'text-bg-dark'} font-monospace fw-normal">${esc(x)}</span>`).join('') || '<span class="text-muted">-</span>';
+
+    const rt = [];
+    if (runtime.flutter) rt.push('<span class="badge text-bg-info">Flutter</span>');
+    if (runtime.react_native) rt.push('<span class="badge text-bg-info">React Native</span>');
+    if (manifest.package) rt.push(`<span class="text-muted">pkg</span> <code>${esc(manifest.package)}</code>`);
+    if (manifest.debuggable) rt.push('<span class="badge text-bg-warning">debuggable</span>');
+    if (!rt.length) rt.push('<span class="text-muted">-</span>');
+
+    const sslBits = [];
+    sslBits.push(ssl.detected
+      ? `<span class="badge text-bg-warning">SSL Pinning terdeteksi</span>`
+      : '<span class="badge text-bg-secondary">SSL tidak terdeteksi</span>');
+    (ssl.indicators || []).slice(0, 6).forEach((i) => sslBits.push(`<span class="badge text-bg-dark fw-normal">${esc(i)}</span>`));
+    if (ssl.pins && ssl.pins.length) sslBits.push(`<div class="small mt-1"><strong>${ssl.pins.length}</strong> pin-set · ${(ssl.pinned_domains || []).slice(0, 4).map(esc).join(', ')}</div>`);
+    if (ssl.flutter) sslBits.push('<div class="small mt-1">Flutter native TLS (libflutter.so)</div>');
+    if (ssl.okhttp) sslBits.push('<div class="small">OkHttp CertificatePinner</div>');
+    if (ssl.trustkit) sslBits.push('<div class="small">TrustKit</div>');
+    if (ssl.custom_trustmanager) sslBits.push('<div class="small">Custom TrustManager</div>');
+    if (ssl.hostname_verifier) sslBits.push('<div class="small">HostnameVerifier</div>');
+    if (ssl.cleartext != null) sslBits.push(`<div class="small">cleartext: <code>${esc(String(ssl.cleartext))}</code></div>`);
+
+    const nscBits = escList(nsc.pinned_domains && nsc.pinned_domains.length ? nsc.pinned_domains : [], 'text-bg-dark')
+      + (nsc.files && nsc.files.length ? `<div class="small text-muted mt-1">${esc(nsc.files.join(', '))}</div>` : '');
+
+    const dexBits = `<div class="small">${(dex.files || []).length} DEX · ${esc(String(dex.strings_scanned || 0))} strings · ${esc(String(dex.hits_count || 0))} indikator</div>`
+      + ((dex.hits || []).length
+        ? `<div class="rasp-deep-list mt-1">${(dex.hits || []).slice(0, 8).map((h) => `<span class="badge text-bg-dark fw-normal" title="${esc((h.examples || []).join(' | '))}">${esc(h.layer)}: ${esc((h.indicators || []).join(', '))}</span>`).join('')}</div>`
+        : '');
+
+    const targetHtml = targets.length
+      ? `<div class="rasp-deep-targets">${targets.slice(0, 24).map((t) => `<div><code>${esc(t[0])}.${esc(t[1])}()</code> <span class="badge text-bg-secondary fw-normal">${esc(t[2])}</span> <span class="badge text-bg-dark fw-normal">${esc(t[3])}</span></div>`).join('')}</div>`
+      : '<div class="small text-muted">Belum ada target method terkonfirmasi (class/method tidak match atau obfuscated).</div>';
+
+    const notes = (deep.notes || []).slice(0, 8)
+      .map((n) => `<div class="small text-muted">• ${esc(n)}</div>`).join('');
+
+    box.innerHTML = `
+      <div class="rasp-deep-head">
+        <i class="bi bi-diagram-3"></i> Deep analysis
+        <span class="badge text-bg-success fw-normal">${esc((engines || []).join(' + ') || 'none')}</span>
+        ${deep.elapsed_ms ? `<small class="text-muted">${esc((deep.elapsed_ms / 1000).toFixed(1))}s</small>` : ''}
+        ${targets.length ? `<span class="badge text-bg-info fw-normal ms-auto">${targets.length} hook target</span>` : ''}
+      </div>
+      <div class="rasp-deep-grid">
+        <div class="rasp-deep-card">
+          <div class="rasp-deep-card-title"><i class="bi bi-cpu"></i> Runtime &amp; manifest</div>
+          <div class="rasp-deep-list">${rt.join(' ')}</div>
+        </div>
+        <div class="rasp-deep-card">
+          <div class="rasp-deep-card-title"><i class="bi bi-shield-lock"></i> SSL Pinning</div>
+          <div class="rasp-deep-list">${sslBits.join(' ')}</div>
+        </div>
+        <div class="rasp-deep-card">
+          <div class="rasp-deep-card-title"><i class="bi bi-hdd-network"></i> Network security config</div>
+          <div class="rasp-deep-list">${nscBits}</div>
+        </div>
+        <div class="rasp-deep-card">
+          <div class="rasp-deep-card-title"><i class="bi bi-file-binary"></i> REA DEX scan</div>
+          ${dexBits}
+        </div>
+      </div>
+      <div class="rasp-deep-card">
+        <div class="rasp-deep-card-title"><i class="bi bi-crosshair"></i> Confirmed hook targets</div>
+        ${targetHtml}
+      </div>
+      ${notes ? `<div class="rasp-deep-card"><div class="rasp-deep-card-title"><i class="bi bi-info-circle"></i> Notes</div>${notes}</div>` : ''}`;
   }
 
   /* ---------------- step 1: target ---------------- */
@@ -187,12 +294,15 @@
           coverage: [],
           ai: null,
           gap: null,
+          deep: data.deep || null,
+          step: 2,
         };
         renderScan(data);
         resetDownstream();
         renderHookPlan(state.hookPlan);
         autoPickScripts();
         renderPreflight(data.preflight);
+        setStep(2);
       })
       .catch((err) => { showFeedback('Request failed: ' + err.message, 'danger'); setStep(1); })
       .finally(() => {
@@ -438,6 +548,7 @@
         coverage: (a.bypass || {}).coverage || [],
         ai: (a.match || {}).ai || null,
         gap: (a.match || {}).gaps || null,
+        deep: data.deep || a.deep || null,
       };
       renderScan({
         target: a.target,
@@ -449,6 +560,7 @@
       });
       renderHookPlan(state.hookPlan);
       renderPreflight(data.preflight);
+      renderDeep(data.deep || a.deep || null);
       clearFeedback();
 
       // restore checkboxes from the stored selection, otherwise re-derive them
@@ -515,7 +627,9 @@
       layerBadges.appendChild(b);
     });
     scanMeta.textContent =
-      `${data.decoded_classes || 0} smali classes · ${(data.native_libs || []).length} native lib(s) (${$('raspAbi').value})`;
+      `${data.decoded_classes || 0} smali classes · ${(data.native_libs || []).length} native lib(s) (${$('raspAbi').value})`
+      + (data.deep ? ` · deep: ${(data.deep.engines || []).join('+') || '-'}` : '');
+    if (data.deep) renderDeep(data.deep);
 
     Object.entries(data.findings || {}).forEach(([layer, info]) => {
       const card = document.createElement('div');
@@ -568,12 +682,17 @@
           return;
         }
         renderEngine(data, engine);
+        if (data.deep) renderDeep(data.deep);
         // native evidence can promote a layer the smali scan missed
         if (data.new_layers && data.new_layers.length) {
           state.layers = Array.from(new Set([...(state.layers || []), ...data.new_layers]));
           showFeedback(`Layer baru dari analisis native: ${data.new_layers.join(', ')}`, 'info');
         }
-        setStep(4);
+        if (!state.layers || !state.layers.length) {
+          setStep(3);
+        } else {
+          setStep(4);
+        }
       }).catch((err) => logTo(engineOutput, '[error] ' + err.message));
     });
   });
@@ -1027,7 +1146,11 @@
     state = {
       analysisId: null, target: null, package: null, layers: [], weakLayers: [],
       findings: {}, scripts: {}, selected: [], coverage: [], ai: null, gap: null,
+      hookPlan: null, deep: null, step: 1,
     };
+    renderDeep(null);
+    $('raspEngineOutput').textContent = 'Pilih engine di atas.';
+    $('raspEngineLayers').innerHTML = '';
     results.classList.add('d-none');
     empty.classList.remove('d-none');
     resetDownstream();
@@ -1109,9 +1232,12 @@
         coverage: data.coverage || [],
         ai: data.ai || null,
         gap: data.gap_script || null,
+        deep: data.deep || null,
+        step: 5,
       };
       clearFeedback();
       renderHookPlan(state.hookPlan);
+      if (data.deep) renderDeep(data.deep);
       if (data.gate) renderGate(data.gate);
       if (data.ssl_pinning && data.ssl_pinning.detected) {
         showFeedback(
@@ -1139,6 +1265,13 @@
   });
 
   /* ---------------- init ---------------- */
+  document.querySelectorAll('#raspStepper [data-step]').forEach((tab) => {
+    tab.addEventListener('click', () => setStep(Number(tab.dataset.step)));
+  });
+  const prevBtn = $('raspPrevBtn');
+  const nextBtn = $('raspNextBtn');
+  if (prevBtn) prevBtn.addEventListener('click', () => setStep((state.step || 1) - 1));
+  if (nextBtn) nextBtn.addEventListener('click', () => setStep((state.step || 1) + 1));
   setStep(1);
   loadHistory();
   $('raspRefreshHistory').addEventListener('click', loadHistory);

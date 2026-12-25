@@ -1,0 +1,346 @@
+/* RASP Bypass wizard — compact, flow-first layout */
+.rasp-page {
+  max-width: 1240px;
+  margin: 0 auto;
+}
+
+.rasp-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .75rem;
+  margin-bottom: .85rem;
+}
+.rasp-head-title {
+  display: flex;
+  align-items: center;
+  gap: .7rem;
+  min-width: 0;
+}
+.rasp-head-icon {
+  width: 36px;
+  height: 36px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 10px;
+  background: var(--obs-purple-soft);
+  color: var(--obs-purple);
+  border: 1px solid var(--obs-edge);
+  font-size: 1.05rem;
+}
+.rasp-head-title h2 { letter-spacing: -.015em; }
+.rasp-head-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .4rem;
+}
+.rasp-engine-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .28rem;
+  margin-right: .2rem;
+}
+.rasp-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: .28rem;
+  padding: .14rem .48rem;
+  border-radius: 999px;
+  border: 1px solid var(--obs-edge);
+  background: var(--obs-panel);
+  color: var(--obs-muted);
+  font-size: .7rem;
+  font-weight: 500;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+.rasp-pill i { font-size: .68rem; }
+.rasp-pill.is-on {
+  color: var(--obs-green);
+  border-color: rgba(34, 197, 94, 0.35);
+  background: rgba(34, 197, 94, 0.08);
+}
+.rasp-pill.is-off { opacity: .62; }
+
+.rasp-preflight {
+  border: 1px solid var(--obs-edge);
+  border-radius: 8px;
+  background: var(--obs-panel);
+  padding: .45rem .75rem;
+  margin-bottom: .6rem;
+}
+
+.rasp-wizard {
+  overflow: hidden;
+  border-color: var(--obs-edge) !important;
+  background: var(--obs-panel);
+}
+.rasp-steps {
+  display: flex;
+  align-items: stretch;
+  border-bottom: 1px solid var(--obs-edge);
+  background: var(--obs-surface);
+  overflow-x: auto;
+}
+.rasp-step {
+  flex: 1 1 0;
+  min-width: 110px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: .45rem;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--obs-muted);
+  padding: .6rem .5rem;
+  font-size: .8rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background .12s ease, color .12s ease, border-color .12s ease;
+  white-space: nowrap;
+}
+.rasp-step:hover { color: var(--obs-text); background: var(--obs-surface-hover); }
+.rasp-step-num {
+  width: 21px;
+  height: 21px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  border: 1px solid var(--obs-edge-strong);
+  background: var(--obs-panel);
+  color: var(--obs-muted);
+  font-size: .7rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.rasp-step.is-active {
+  color: var(--obs-text);
+  background: var(--obs-panel);
+  border-bottom-color: var(--obs-purple);
+  font-weight: 600;
+}
+.rasp-step.is-active .rasp-step-num {
+  background: var(--obs-purple);
+  border-color: var(--obs-purple);
+  color: #fff;
+}
+.rasp-step.is-done { color: var(--obs-nav-text); }
+.rasp-step.is-done .rasp-step-num {
+  background: rgba(34, 197, 94, 0.14);
+  border-color: rgba(34, 197, 94, 0.4);
+  color: var(--obs-green);
+}
+.rasp-step.is-done.is-active .rasp-step-num {
+  background: var(--obs-purple);
+  border-color: var(--obs-purple);
+  color: #fff;
+}
+
+.rasp-panel { display: none; padding: 1rem 1.1rem; }
+.rasp-panel.is-active { display: block; }
+.rasp-panel-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .55rem;
+  margin-bottom: .7rem;
+}
+.rasp-panel-title {
+  font-size: .93rem;
+  font-weight: 600;
+  margin: 0 0 .1rem;
+  color: var(--obs-text);
+}
+.rasp-engine-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .25rem;
+}
+
+.rasp-options {
+  display: flex;
+  flex-direction: column;
+  gap: .45rem;
+  padding: .7rem .75rem;
+  border: 1px solid var(--obs-edge);
+  border-radius: 8px;
+  background: var(--obs-surface);
+}
+.rasp-option-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+}
+
+.rasp-empty {
+  padding: .9rem;
+  border: 1px dashed var(--obs-edge-strong);
+  border-radius: 8px;
+  text-align: center;
+}
+.rasp-findings {
+  display: flex;
+  flex-direction: column;
+  gap: .5rem;
+  max-height: 44vh;
+  overflow: auto;
+}
+.rasp-findings > .border {
+  border-color: var(--obs-edge) !important;
+  background: var(--obs-surface);
+}
+
+.rasp-hookplan {
+  background: var(--obs-surface);
+  border-color: var(--obs-edge) !important;
+}
+.rasp-scripts-fold {
+  border: 1px solid var(--obs-edge);
+  border-radius: 8px;
+  background: transparent;
+}
+.rasp-scripts-fold > .rasp-fold-summary { padding: .45rem .65rem; }
+.rasp-scripts-fold > .rasp-fold-body { padding: .55rem .65rem .65rem; border-top: 1px solid var(--obs-edge); }
+.rasp-script-pick { font-size: .76rem; }
+
+.rasp-verify-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr);
+  gap: .8rem;
+  align-items: start;
+}
+.rasp-verify-col { min-width: 0; }
+.rasp-gate, .rasp-traffic {
+  border-color: var(--obs-edge) !important;
+  background: var(--obs-surface);
+}
+.rasp-traffic .table { --bs-table-bg: transparent; }
+
+.rasp-deep {
+  margin-top: .75rem;
+  border: 1px solid var(--obs-edge);
+  border-radius: 8px;
+  background: var(--obs-surface);
+  padding: .65rem .75rem;
+  display: flex;
+  flex-direction: column;
+  gap: .55rem;
+}
+.rasp-deep-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .4rem;
+  font-size: .8rem;
+  font-weight: 600;
+}
+.rasp-deep-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: .5rem;
+}
+.rasp-deep-card {
+  border: 1px solid var(--obs-edge);
+  border-radius: 7px;
+  padding: .5rem .6rem;
+  background: var(--obs-panel);
+  min-width: 0;
+}
+.rasp-deep-card-title {
+  display: flex;
+  align-items: center;
+  gap: .3rem;
+  font-size: .68rem;
+  text-transform: uppercase;
+  letter-spacing: .06em;
+  color: var(--obs-muted);
+  font-weight: 600;
+  margin-bottom: .28rem;
+}
+.rasp-deep-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .22rem;
+  font-size: .74rem;
+}
+.rasp-deep-targets {
+  display: flex;
+  flex-direction: column;
+  gap: .2rem;
+  max-height: 150px;
+  overflow: auto;
+  font-size: .73rem;
+}
+.rasp-deep-targets code { font-size: .72rem; }
+
+.rasp-wizard-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+  padding: .55rem .85rem;
+  border-top: 1px solid var(--obs-edge);
+  background: var(--obs-surface);
+}
+
+.rasp-folds {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: .8rem;
+  margin-top: .8rem;
+  align-items: start;
+}
+.rasp-fold.card {
+  border-color: var(--obs-edge) !important;
+  background: var(--obs-panel);
+  overflow: hidden;
+}
+.rasp-fold-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+  padding: .62rem .9rem;
+  cursor: pointer;
+  user-select: none;
+  list-style: none;
+  font-size: .82rem;
+  font-weight: 600;
+  color: var(--obs-text);
+}
+.rasp-fold-summary::-webkit-details-marker { display: none; }
+.rasp-fold-summary::marker { content: ""; }
+.rasp-fold-summary::after {
+  content: "▾";
+  font-size: .74rem;
+  color: var(--obs-muted);
+  transform: rotate(-90deg);
+  transition: transform .15s ease;
+  flex: none;
+}
+.rasp-fold[open] > .rasp-fold-summary::after { transform: rotate(0deg); }
+.rasp-fold[open] > .rasp-fold-summary { color: var(--obs-purple); }
+.rasp-fold > .rasp-fold-body { padding: 0 .9rem .85rem; }
+.rasp-fold.card > .rasp-fold-summary { border-bottom: 0; }
+.rasp-fold.card[open] > .rasp-fold-summary { border-bottom: 1px solid var(--obs-edge); }
+
+@media (max-width: 991.98px) {
+  .rasp-verify-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 640px) {
+  .rasp-step { min-width: 64px; padding: .5rem .3rem; }
+  .rasp-step-label { display: none; }
+  .rasp-step.is-active .rasp-step-label { display: inline; }
+  .rasp-panel { padding: .85rem .8rem; }
+  .rasp-engine-pills { display: none; }
+}

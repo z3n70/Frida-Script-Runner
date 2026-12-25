@@ -23,7 +23,7 @@ body {
   text-transform: uppercase;
   letter-spacing: .1em;
   font: 600 .7rem system-ui;
-  margin: 1.5rem .6rem .5rem;
+  margin: .6rem .6rem .3rem;
 }
 .obs-nav .nav-link {
   color: #ded9ed;

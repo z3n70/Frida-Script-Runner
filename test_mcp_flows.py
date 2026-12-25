@@ -116,6 +116,105 @@ class ApkLevelAnalysisTest(unittest.TestCase):
             shutil.rmtree(adir, ignore_errors=True)
 
 
+class DeepAnalysisTest(unittest.TestCase):
+    def test_deep_manifest_nsc_and_smali_targets(self):
+        import os
+        import shutil
+        import tempfile
+        import zipfile
+
+        from fsr import rasp_deep
+
+        tmp = tempfile.mkdtemp(prefix="fsr_deep_")
+        decoded = os.path.join(tmp, "decoded")
+        smali = os.path.join(decoded, "smali", "com", "victim")
+        os.makedirs(smali, exist_ok=True)
+        os.makedirs(os.path.join(decoded, "res", "xml"), exist_ok=True)
+        with open(os.path.join(decoded, "AndroidManifest.xml"), "w", encoding="utf-8") as fh:
+            fh.write(
+                '<manifest package="com.victim">'
+                '<application android:debuggable="true" '
+                'android:networkSecurityConfig="@xml/network_security_config"/>'
+                "</manifest>"
+            )
+        with open(os.path.join(decoded, "res", "xml", "network_security_config.xml"), "w", encoding="utf-8") as fh:
+            fh.write(
+                '<network-security-config>'
+                '<domain-config cleartextTrafficPermitted="false">'
+                '<domain includeSubdomains="true">api.victim.com</domain>'
+                '<pin-set><pin digest="SHA-256">AAAA</pin></pin-set>'
+                "</domain-config>"
+                '<base-config><trust-anchors><certificates src="system"/></trust-anchors></base-config>'
+                "</network-security-config>"
+            )
+        with open(os.path.join(smali, "Pin.smali"), "w", encoding="utf-8") as fh:
+            fh.write(
+                ".class public Lcom/victim/Pin;\n"
+                ".implements Ljavax/net/ssl/X509TrustManager;\n"
+                ".method public checkServerTrusted([Ljava/security/cert/X509Certificate;Ljava/lang/String;)V\n"
+                "    return-void\n"
+                ".end method\n"
+            )
+        with open(os.path.join(smali, "RootChecker.smali"), "w", encoding="utf-8") as fh:
+            fh.write(
+                ".class public Lcom/victim/RootChecker;\n"
+                ".method public isRooted()Z\n"
+                "    const/4 v0, 0x0\n"
+                "    return v0\n"
+                ".end method\n"
+            )
+        apk = os.path.join(tmp, "app.apk")
+        with zipfile.ZipFile(apk, "w") as zf:
+            zf.writestr("AndroidManifest.xml", "x")
+            zf.writestr("classes.dex", "Lcom/victim/RootChecker; test-keys")
+        analysis_id = "deepunit" + os.urandom(3).hex()
+        adir = R._analysis_dir(analysis_id)
+        os.makedirs(adir, exist_ok=True)
+        try:
+            res = rasp_deep.deep_analyze(
+                {"id": analysis_id, "apk_path": apk, "decoded_dir": decoded, "layers": [], "findings": {}},
+                engine="deep",
+            )
+            self.assertFalse(res.get("error"), res.get("error"))
+            nsc = res["network_security_config"]
+            self.assertIn("api.victim.com", nsc["pinned_domains"])
+            self.assertEqual(nsc["pins"][0]["digest"], "SHA-256")
+            self.assertIn("system", nsc["trust_anchors"])
+            self.assertFalse(nsc["cleartext"])
+            self.assertTrue(res["ssl"]["detected"])
+            self.assertIn("Network Security Config", res["layers"]["SSL Pinning"]["indicators"])
+            targets = {(t[0], t[1]): t[2] for t in res["targets"]}
+            self.assertEqual(targets.get(("com.victim.Pin", "checkServerTrusted")), "V")
+            self.assertEqual(targets.get(("com.victim.RootChecker", "isRooted")), "Z")
+        finally:
+            shutil.rmtree(adir, ignore_errors=True)
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_side_by_side_pipeline_uses_deep_targets(self):
+        from fsr import rasp_dynamic
+
+        analysis = {
+            "id": "deepunit2",
+            "layers": ["Root / Tamper"],
+            "findings": {"Root / Tamper": {"indicators": ["su binary paths"]}},
+            "deep": {"targets": [["com.victim.RootChecker", "isRooted", "Z", "Root / Tamper"]], "layers": {}},
+        }
+        _plan, js = rasp_dynamic.generate(analysis)
+        self.assertIn("com.victim.RootChecker", js)
+        self.assertIn("isRooted", js)
+
+
+class SidebarFlowTest(unittest.TestCase):
+    def test_sidebar_starts_with_rasp_bypass_flow(self):
+        from fsr_navigation import SIDEBAR_GROUPS
+
+        first_group, first_links = SIDEBAR_GROUPS[0]
+        self.assertEqual(first_group, "Bypass Flow")
+        self.assertEqual(first_links[0][0], "rasp_page")
+        self.assertEqual([link[0] for link in first_links],
+                         ["rasp_page", "live_capture_page", "pentest_page", "agent_page"])
+
+
 class McpRegistryTest(unittest.TestCase):
     def test_builtin_mcp_servers_registered(self):
         from fsr import mcp_manager

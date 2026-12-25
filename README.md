@@ -173,11 +173,39 @@ One-shot install/update (Linux & macOS, auto-detects x86_64/arm64):
 Then restart FSR and open **MCP Servers** (`/mcp`) — the six servers are
 auto-detected and enabled when their binaries are present.
 
+### Sidebar & RASP page (flow-first)
+
+- The sidebar is organized around the bypass flow: **Bypass Flow** (RASP
+  Bypass → Live Traffic → Mobile Pentest → Pentest Agent) is always first and
+  expanded on the RASP page; **Analyze**, **Device**, **Workbench** and
+  **AI & Config** groups are collapsible so the rail stays short. In compact
+  (rail) mode all groups show icons only.
+- `GET /rasp` is a 5-step wizard (Target → Layer → Analisis → Bypass →
+  Verifikasi) with clickable step tabs, Back/Next controls, collapsible history
+  and indicator reference, and the Live traffic panel next to the gate/run
+  output instead of stacking every card down the page.
+
 ### RASP + SSL Pinning flow
 
 - `GET /rasp` → layer scan now includes the **SSL Pinning** layer
   (OkHttp `CertificatePinner`, TrustKit, Conscrypt, Network Security Config,
   Flutter/native TLS).
+- **Deep analysis pass** (`fsr/rasp_deep.py`, engine `deep`, included in
+  `smart` and in MCP-enabled scans):
+  - Craft `android-package-show` / `android-app-graph-build` read the binary
+    manifest + runtimes without apktool; `android-resources-read` decodes
+    compiled `res/xml` to extract `network-security-config` pin-sets, pinned
+    domains and trust anchors (falls back to apktool-decoded XML when present).
+  - REA scans every `classes*.dex` string table (paged, min-length 5) for
+    RASP/SSL indicators and `identify-flutter-build` confirms Flutter ABIs.
+  - Craft `android-classes-find` + `android-class-show` + `android-method-show`
+    confirm candidate security methods, scalar return types and embedded check
+    strings; decoded smali is also parsed for `X509TrustManager`,
+    `HostnameVerifier` and `WebViewClient` subclasses.
+  - Ghidra MCP `list_imports` maps native TLS verification symbols.
+  - Confirmed `[class, method, return, layer]` targets are stored in
+    `analysis["deep"]` and merged into the dynamic hook plan (scalar returns
+    only; SSL boolean `verify()` is forced to `true`, root checks to `false`).
 - **Dynamic bypass layer**: for the RASP layers (`Root / Tamper`, `Hooking /
   Instrumentation`, `Debugger`, `Emulator`, `Integrity / Signature`) the pipeline
   generates a per-analysis script (`dynamic_<id>.js`) from the detected
@@ -185,11 +213,13 @@ auto-detected and enabled when their binaries are present.
   It only installs the modules that match the findings (e.g. RootBeer hooks only
   when RootBeer is present, `SystemProperties` only spoofs known keys,
   Runtime.exec/ProcessBuilder only replace root-probe commands, optional app
-  check methods with scalar returns are hooked when found in smali evidence),
-  and it never hooks native libc in the dynamic script. SSL Pinning is also
-  handled by the dynamic plan (OkHttp/TrustKit/Conscrypt/WebView/app
-  TrustManager hooks matching the detected indicators) without replacing
-  `SSLContext.init` TrustManagers. Static `rasp-bypass.js` /
+  check methods with scalar returns are hooked when found in smali/deep
+  evidence), and it never hooks native libc in the dynamic script. SSL Pinning
+  is also handled by the dynamic plan (OkHttp/TrustKit/Conscrypt/WebView/app
+  TrustManager hooks, NSC-driven WebView/hostname hooks, and native
+  `SSL_get_verify_result` / `ssl_crypto_x509_session_verify_cert_chain` /
+  `X509_verify_cert` / `SSL_CTX_set_custom_verify` for Flutter/BoringSSL) without
+  replacing `SSLContext.init` TrustManagers. Static `rasp-bypass.js` /
   `ssl-pinning-bypass.js` remain manual fallbacks.
   If verification fails, `_self_verify` tries: minimal dynamic plan (baseline
   hooks only) → reversed order → single-script isolation → fresh AI match.
@@ -204,13 +234,15 @@ auto-detected and enabled when their binaries are present.
   panel that polls `/rasp/analyze/<id>/traffic`. Manual endpoints:
   `POST /rasp/analyze/<id>/capture` and `GET /rasp/analyze/<id>/traffic`.
   `GET /rasp/analyze/<id>/hook-plan` previews the dynamic hook plan.
-- Pipeline stages: acquire APK → smali scan (RASP + SSL) → native analysis
-  (`rea` / `ghidra` / `craft` / `both` / `smart` / `all`; native `.so` for the
-  selected ABI, auto-falls back to another available ABI, and REA/Craft also run
-  APK-level manifest/resources/DEX analysis when the APK has no native libs) →
-  Craft Anything MCP evidence merge → dynamic hook plan + build crash-safe bundle
-  (`dynamic`, covering RASP + SSL layers) → AI match + gap hooks → run on device
-  via Android MCP trigger → verify `RASP-BYPASS` gate.
+- Pipeline stages: acquire APK → smali scan (RASP + SSL; apktool optional —
+  without it the APK-level deep pass still runs) → native analysis
+  (`rea` / `ghidra` / `craft` / `both` / `smart` / `all` / `deep`; native `.so`
+  for the selected ABI, auto-falls back to another available ABI, and
+  REA/Craft/deep also run APK-level manifest/resources/DEX analysis when the
+  APK has no native libs) → deep REA/Craft/Ghidra evidence merge →
+  dynamic hook plan + build crash-safe bundle (`dynamic`, covering RASP + SSL
+  layers) → AI match + gap hooks → run on device via Android MCP trigger →
+  verify `RASP-BYPASS` gate.
 - Pentest Agent: new preset **RASP + SSL Pinning Auto** (`rasp_ssl_auto`) and
   agent tools `run_rasp_pipeline` / `auto_ssl_bypass` / `list_mcp_tools` /
   `call_mcp_tool`; Pentest engine adds `ssl_bypass_auto` and `mcp_call` tools.

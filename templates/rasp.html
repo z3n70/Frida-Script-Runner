@@ -4,84 +4,90 @@
     <title>Frida Script Runner | RASP Bypass</title>
 {% endblock %}
 
+{% block page_styles %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/rasp.css', v=css_version) }}">
+{% endblock %}
+
 {% block body %}
-<div class="container1 obs-ai-page">
-  <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
-    <div>
-      <h2 class="h5 fw-semibold mb-0"><i class="bi bi-shield-exclamation text-primary me-2"></i>RASP Bypass</h2>
-      <small class="text-muted">Pilih aplikasi &rarr; temukan layer &rarr; analisis &rarr; bypass &rarr; cocokkan dengan AI.</small>
+<div class="container1 obs-ai-page rasp-page">
+  <header class="rasp-head">
+    <div class="rasp-head-title">
+      <span class="rasp-head-icon" aria-hidden="true"><i class="bi bi-shield-exclamation"></i></span>
+      <div>
+        <h2 class="h5 fw-semibold mb-0">RASP Bypass</h2>
+        <small class="text-muted">Target &rarr; deteksi layer &rarr; analisis dalam (REA/Craft/MCP) &rarr; bypass &rarr; verifikasi + traffic.</small>
+      </div>
     </div>
-    <div class="d-flex align-items-center gap-2">
-      <span class="badge {{ 'text-bg-success' if engines.rea else 'text-bg-secondary' }}" title="REA CLI">
-        <i class="bi bi-search"></i> REA {{ 'ready' if engines.rea else 'off' }}
-      </span>
-      <span class="badge {{ 'text-bg-success' if engines.ghidra else 'text-bg-secondary' }}" title="Ghidra MCP">
-        <i class="bi bi-diagram-3"></i> Ghidra {{ 'ready' if engines.ghidra else 'off' }}
-      </span>
-      <span class="badge {{ 'text-bg-success' if engines.craft else 'text-bg-secondary' }}" title="Craft Anything MCP">
-        <i class="bi bi-boxes"></i> Craft {{ 'ready' if engines.craft else 'off' }}
-      </span>
-      <span class="badge {{ 'text-bg-success' if engines.android_mcp else 'text-bg-secondary' }}" title="Android MCP (ADB UI automation)">
-        <i class="bi bi-android2"></i> Android MCP {{ 'ready' if engines.android_mcp else 'off' }}
-      </span>
-      <span class="badge {{ 'text-bg-success' if engines.lightpanda else 'text-bg-secondary' }}" title="Lightpanda MCP (headless browser)">
-        <i class="bi bi-lightning"></i> Lightpanda {{ 'ready' if engines.lightpanda else 'off' }}
-      </span>
-      <span class="badge {{ 'text-bg-success' if engines.chrome_devtools else 'text-bg-secondary' }}" title="Chrome DevTools MCP">
-        <i class="bi bi-window"></i> DevTools {{ 'ready' if engines.chrome_devtools else 'off' }}
-      </span>
-      <button type="button" class="btn btn-sm btn-dark" id="raspAutoBtn" title="Scan, analyze, build, match and run without further clicks">
+    <div class="rasp-head-actions">
+      <div class="rasp-engine-pills" aria-label="Engine availability">
+        <span class="rasp-pill {{ 'is-on' if engines.rea else 'is-off' }}" title="REA CLI (DEX strings, Flutter, APK signature)">
+          <i class="bi bi-search"></i> REA
+        </span>
+        <span class="rasp-pill {{ 'is-on' if engines.craft else 'is-off' }}" title="Craft Anything (APK/class/method/NSC parser)">
+          <i class="bi bi-boxes"></i> Craft
+        </span>
+        <span class="rasp-pill {{ 'is-on' if engines.ghidra else 'is-off' }}" title="Ghidra MCP">
+          <i class="bi bi-diagram-3"></i> Ghidra
+        </span>
+        <span class="rasp-pill {{ 'is-on' if engines.android_mcp else 'is-off' }}" title="Android MCP (ADB UI automation)">
+          <i class="bi bi-android2"></i> Android
+        </span>
+        <span class="rasp-pill {{ 'is-on' if engines.lightpanda else 'is-off' }}" title="Lightpanda MCP">
+          <i class="bi bi-lightning"></i> Lightpanda
+        </span>
+        <span class="rasp-pill {{ 'is-on' if engines.chrome_devtools else 'is-off' }}" title="Chrome DevTools MCP">
+          <i class="bi bi-window"></i> DevTools
+        </span>
+      </div>
+      <button type="button" class="btn btn-sm btn-dark" id="raspAutoBtn"
+              title="Scan, analisis dalam (REA + Craft + MCP), build, match, run, dan auto proxy/traffic">
         <i class="bi bi-lightning-charge me-1"></i> Auto (full)
       </button>
-      <a href="{{ url_for('agent_page') }}" class="btn btn-sm btn-outline-primary">
-        <i class="bi bi-robot me-1"></i> Pentest Agent
+      <a href="{{ url_for('agent_page') }}" class="btn btn-sm btn-outline-primary" title="Pentest Agent">
+        <i class="bi bi-robot"></i><span class="d-none d-xl-inline ms-1">Agent</span>
       </a>
     </div>
+  </header>
+
+  <div class="rasp-preflight d-none" id="raspPreflightCard">
+    <div id="raspPreflight" class="d-flex flex-wrap align-items-center gap-2 small"></div>
   </div>
 
-  <div class="card mb-3 d-none" id="raspPreflightCard">
-    <div class="card-body py-2 d-flex flex-wrap align-items-center gap-2 small" id="raspPreflight"></div>
-  </div>
+  <div id="raspFeedback" class="alert py-2 px-3 mb-2 small d-none"></div>
 
-  <div class="card mb-3" id="raspResumeCard">
-    <div class="card-header d-flex justify-content-between align-items-center">
-      <h3 class="h6 mb-0"><i class="bi bi-clock-history me-1"></i> Riwayat analisis</h3>
-      <div class="d-flex gap-1">
-        <button type="button" class="btn btn-sm btn-outline-danger py-0 px-2" id="raspPruneBtn" title="Keep the 3 newest analyses, delete the rest">
-          <i class="bi bi-trash3"></i> Prune
-        </button>
-        <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2" id="raspRefreshHistory" title="Reload">
-          <i class="bi bi-arrow-clockwise"></i>
-        </button>
-      </div>
+  <section class="rasp-wizard card">
+    <div class="rasp-steps" id="raspStepper" role="tablist" aria-label="RASP bypass steps">
+      <button type="button" class="rasp-step is-active" data-step="1" role="tab" aria-selected="true">
+        <span class="rasp-step-num">1</span><span class="rasp-step-label">Target</span>
+      </button>
+      <button type="button" class="rasp-step" data-step="2" role="tab" aria-selected="false">
+        <span class="rasp-step-num">2</span><span class="rasp-step-label">Layer</span>
+      </button>
+      <button type="button" class="rasp-step" data-step="3" role="tab" aria-selected="false">
+        <span class="rasp-step-num">3</span><span class="rasp-step-label">Analisis</span>
+      </button>
+      <button type="button" class="rasp-step" data-step="4" role="tab" aria-selected="false">
+        <span class="rasp-step-num">4</span><span class="rasp-step-label">Bypass</span>
+      </button>
+      <button type="button" class="rasp-step" data-step="5" role="tab" aria-selected="false">
+        <span class="rasp-step-num">5</span><span class="rasp-step-label">Verifikasi</span>
+      </button>
     </div>
-    <div class="card-body p-2">
-      <div id="raspHistory" class="d-flex flex-column gap-1" style="max-height: 22vh; overflow:auto;">
-        <span class="text-muted small">Memuat...</span>
-      </div>
-    </div>
-  </div>
 
-  <!-- stage rail -->
-  <div class="d-flex flex-wrap gap-2 mb-3" id="raspStepper">
-    <span class="badge text-bg-primary" data-step="1">1. Pilih aplikasi</span>
-    <span class="badge text-bg-secondary" data-step="2">2. Temukan layer</span>
-    <span class="badge text-bg-secondary" data-step="3">3. Analisis</span>
-    <span class="badge text-bg-secondary" data-step="4">4. Bypass layer</span>
-    <span class="badge text-bg-secondary" data-step="5">5. Cocokkan + AI</span>
-  </div>
-
-  <div class="row g-3">
-    <!-- ============ step 1 + 2 ============ -->
-    <div class="col-lg-5">
-      <div class="card mb-3" id="raspStep1">
-        <div class="card-header d-flex justify-content-between align-items-center">
-          <h3 class="h6 mb-0"><i class="bi bi-phone me-1"></i> 1. Pilih Aplikasi</h3>
-          <span class="badge bg-secondary" id="raspTargetBadge">no target</span>
+    <!-- ============ step 1: target ============ -->
+    <div class="rasp-panel is-active" id="raspStep1" data-step-panel="1" role="tabpanel">
+      <div class="rasp-panel-head">
+        <div>
+          <h3 class="rasp-panel-title"><i class="bi bi-phone me-1"></i> Pilih Aplikasi</h3>
+          <small class="text-muted">Upload APK atau pilih package terpasang. Scan akan memindai layer RASP &amp; SSL pinning.</small>
         </div>
-        <div class="card-body d-flex flex-column gap-3">
-          <form id="raspForm" enctype="multipart/form-data">
-            <div class="btn-group w-100 mb-3" role="group" aria-label="Target mode">
+        <span class="badge bg-secondary" id="raspTargetBadge">no target</span>
+      </div>
+
+      <form id="raspForm" enctype="multipart/form-data">
+        <div class="row g-3">
+          <div class="col-lg-7">
+            <div class="btn-group w-100 mb-2" role="group" aria-label="Target mode">
               <input type="radio" class="btn-check" name="raspMode" id="raspModeUpload" value="upload" checked>
               <label class="btn btn-outline-primary btn-sm" for="raspModeUpload"><i class="bi bi-upload"></i> Upload APK</label>
               <input type="radio" class="btn-check" name="raspMode" id="raspModePackage" value="package">
@@ -90,7 +96,7 @@
 
             <div id="raspUploadMode">
               <input class="form-control form-control-sm" type="file" id="raspApkFile" name="apkFile" accept=".apk">
-              <small class="text-muted">APK didekode dengan apktool dan disimpan untuk tahap berikutnya.</small>
+              <small class="text-muted">APK didekode (apktool) bila tersedia; analisis dalam tetap jalan dari APK/DEX via REA &amp; Craft.</small>
             </div>
 
             <div id="raspPackageMode" style="display:none;">
@@ -102,122 +108,139 @@
               </div>
               <select class="form-select form-select-sm" id="raspPackageSelect" name="package_name" size="4"></select>
             </div>
+          </div>
 
-            <div class="row g-2 mt-2">
-              <div class="col-6">
-                <label class="form-label small mb-1" for="raspAbi">Native ABI</label>
-                <select class="form-select form-select-sm" id="raspAbi">
+          <div class="col-lg-5">
+            <div class="rasp-options">
+              <div class="rasp-option-row">
+                <label class="form-label small mb-0" for="raspAbi">Native ABI</label>
+                <select class="form-select form-select-sm" id="raspAbi" style="max-width: 150px;">
                   {% for abi in abis %}<option value="{{ abi }}">{{ abi }}</option>{% endfor %}
                 </select>
               </div>
-              <div class="col-6 d-flex align-items-end">
-                <div class="form-check">
-                  <input class="form-check-input" type="checkbox" id="raspVerbose" name="verbose" value="true">
-                  <label class="form-check-label small" for="raspVerbose">Verbose apktool</label>
-                </div>
-              </div>
-            </div>
-            <div class="d-flex flex-wrap gap-3 mt-2">
               <div class="form-check">
                 <input class="form-check-input" type="checkbox" id="raspIncludeSsl" name="include_ssl" value="true" checked>
                 <label class="form-check-label small" for="raspIncludeSsl">Auto SSL Pinning</label>
               </div>
               <div class="form-check">
                 <input class="form-check-input" type="checkbox" id="raspUseMcp" name="use_mcp" value="true" checked>
-                <label class="form-check-label small" for="raspUseMcp" title="Craft Anything + Lightpanda evidence + Android MCP UI trigger">MCP enrichment</label>
+                <label class="form-check-label small" for="raspUseMcp"
+                       title="REA DEX strings, Craft class/method inspection, network-security-config, Lightpanda, Android MCP">
+                  Deep MCP analysis (REA + Craft)
+                </label>
               </div>
               <div class="form-check">
                 <input class="form-check-input" type="checkbox" id="raspAutoCapture" name="auto_capture" value="true" checked>
-                <label class="form-check-label small" for="raspAutoCapture" title="Setelah gate lulus: pasang CA, start recording proxy, route device, dan buka persistent bypass untuk traffic capture">Auto proxy + traffic</label>
+                <label class="form-check-label small" for="raspAutoCapture"
+                       title="Setelah gate lulus: pasang CA, start recording proxy, route device, buka persistent bypass">
+                  Auto proxy + live traffic
+                </label>
               </div>
+              <div class="form-check">
+                <input class="form-check-input" type="checkbox" id="raspVerbose" name="verbose" value="true">
+                <label class="form-check-label small" for="raspVerbose">Verbose apktool</label>
+              </div>
+              <button type="submit" class="btn btn-primary btn-sm w-100 mt-1" id="raspAnalyzeBtn">
+                <i class="bi bi-shield-check"></i> Scan Layer RASP &amp; SSL
+              </button>
             </div>
-
-            <button type="submit" class="btn btn-primary btn-sm w-100 mt-3" id="raspAnalyzeBtn">
-              <i class="bi bi-shield-check"></i> Scan Layer RASP
-            </button>
-          </form>
-
-          <div id="raspFeedback" class="alert py-2 px-3 mb-0 small d-none"></div>
-        </div>
-      </div>
-
-      <div class="card" id="raspStep2">
-        <div class="card-header d-flex justify-content-between align-items-center">
-          <h3 class="h6 mb-0"><i class="bi bi-layers me-1"></i> 2. Temukan Layer</h3>
-          <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2" id="raspCopyReport" title="Copy report">
-            <i class="bi bi-clipboard"></i>
-          </button>
-        </div>
-        <div class="card-body">
-          <div id="raspEmpty" class="text-muted small">Belum ada hasil. Pilih aplikasi lalu jalankan scan.</div>
-          <div id="raspResults" class="d-none">
-            <div id="raspLayerBadges" class="d-flex flex-wrap gap-1 mb-2"></div>
-            <div class="small text-muted mb-2" id="raspScanMeta"></div>
-            <div id="raspFindings" class="d-flex flex-column gap-2" style="max-height: 46vh; overflow:auto;"></div>
           </div>
         </div>
+      </form>
+    </div>
+
+    <!-- ============ step 2: layers ============ -->
+    <div class="rasp-panel" id="raspStep2" data-step-panel="2" role="tabpanel">
+      <div class="rasp-panel-head">
+        <div>
+          <h3 class="rasp-panel-title"><i class="bi bi-layers me-1"></i> Layer Terdeteksi</h3>
+          <small class="text-muted">Indikator RASP + SSL pinning beserta lokasi kelas/bukti.</small>
+        </div>
+        <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2" id="raspCopyReport" title="Copy report">
+          <i class="bi bi-clipboard"></i>
+        </button>
+      </div>
+      <div id="raspEmpty" class="rasp-empty text-muted small">Belum ada hasil. Pilih aplikasi lalu jalankan scan.</div>
+      <div id="raspResults" class="d-none">
+        <div id="raspLayerBadges" class="d-flex flex-wrap gap-1 mb-2"></div>
+        <div class="small text-muted mb-2" id="raspScanMeta"></div>
+        <div id="raspFindings" class="rasp-findings"></div>
       </div>
     </div>
 
-    <!-- ============ step 3 ============ -->
-    <div class="col-lg-7">
-      <div class="card mb-3" id="raspStep3">
-        <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
-          <h3 class="h6 mb-0"><i class="bi bi-cpu me-1"></i> 3. Analisis (REA / Ghidra / Craft)</h3>
-          <div class="d-flex gap-1 flex-wrap">
-            <button type="button" class="btn btn-sm btn-outline-secondary rasp-engine-btn" data-engine="native" title="Offline string scan">
-              <i class="bi bi-hdd"></i> Native scan
-            </button>
-            <button type="button" class="btn btn-sm btn-outline-primary rasp-engine-btn" data-engine="rea" title="REA CLI">
-              <i class="bi bi-search"></i> REA
-            </button>
-            <button type="button" class="btn btn-sm btn-outline-primary rasp-engine-btn" data-engine="ghidra" title="Ghidra MCP">
-              <i class="bi bi-diagram-3"></i> Ghidra
-            </button>
-            <button type="button" class="btn btn-sm btn-outline-primary rasp-engine-btn" data-engine="craft" title="Craft Anything MCP/CLI">
-              <i class="bi bi-boxes"></i> Craft
-            </button>
-            <button type="button" class="btn btn-sm btn-outline-dark rasp-engine-btn" data-engine="both">
-              <i class="bi bi-shuffle"></i> Both
-            </button>
-            <button type="button" class="btn btn-sm btn-outline-dark rasp-engine-btn" data-engine="smart" title="REA + Craft Anything">
-              <i class="bi bi-cpu"></i> Smart
-            </button>
-          </div>
+    <!-- ============ step 3: deep analysis ============ -->
+    <div class="rasp-panel" id="raspStep3" data-step-panel="3" role="tabpanel">
+      <div class="rasp-panel-head">
+        <div>
+          <h3 class="rasp-panel-title"><i class="bi bi-cpu me-1"></i> Analisis Dalam</h3>
+          <small class="text-muted">REA (DEX strings, Flutter) + Craft (manifest/NSC, class-show, method-show) + Ghidra imports.</small>
         </div>
-        <div class="card-body d-flex flex-column gap-2">
-          <div class="small text-muted" id="raspEngineMeta">Analisis native `.so` ABI atau APK/DEX/manifest (REA/Craft otomatis APK-level bila tidak ada native lib).</div>
-          <pre class="bg-body-tertiary border rounded p-2 small mb-0" id="raspEngineOutput" style="min-height: 110px; max-height: 30vh; overflow:auto;">Pilih engine di atas.</pre>
-          <div id="raspEngineLayers" class="d-flex flex-wrap gap-1"></div>
+        <div class="rasp-engine-bar">
+          <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2 rasp-engine-btn" data-engine="native"
+                  title="Offline string scan native .so">
+            <i class="bi bi-hdd"></i> Native
+          </button>
+          <button type="button" class="btn btn-sm btn-outline-primary py-0 px-2 rasp-engine-btn" data-engine="rea" title="REA CLI">
+            <i class="bi bi-search"></i> REA
+          </button>
+          <button type="button" class="btn btn-sm btn-outline-primary py-0 px-2 rasp-engine-btn" data-engine="craft" title="Craft Anything">
+            <i class="bi bi-boxes"></i> Craft
+          </button>
+          <button type="button" class="btn btn-sm btn-outline-primary py-0 px-2 rasp-engine-btn" data-engine="ghidra" title="Ghidra MCP">
+            <i class="bi bi-diagram-3"></i> Ghidra
+          </button>
+          <button type="button" class="btn btn-sm btn-outline-dark py-0 px-2 rasp-engine-btn" data-engine="smart"
+                  title="REA + Craft + Deep (manifest/NSC, DEX strings, confirmed hook targets)">
+            <i class="bi bi-cpu"></i> Smart + Deep
+          </button>
+          <button type="button" class="btn btn-sm btn-outline-dark py-0 px-2 rasp-engine-btn" data-engine="deep"
+                  title="Full deep pass: REA + Craft + Ghidra + decoded smali targets">
+            <i class="bi bi-layers-half"></i> Deep
+          </button>
+        </div>
+      </div>
+      <div class="small text-muted mb-1" id="raspEngineMeta">Analisis .so ABI atau APK/DEX/manifest — REA/Craft otomatis APK-level bila tidak ada native lib.</div>
+      <pre class="bg-body-tertiary border rounded p-2 small mb-2" id="raspEngineOutput" style="min-height: 96px; max-height: 26vh; overflow:auto;">Pilih engine di atas.</pre>
+      <div id="raspEngineLayers" class="d-flex flex-wrap gap-1"></div>
+      <div id="raspDeepSummary" class="rasp-deep d-none"></div>
+    </div>
+
+    <!-- ============ step 4: bypass build ============ -->
+    <div class="rasp-panel" id="raspStep4" data-step-panel="4" role="tabpanel">
+      <div class="rasp-panel-head">
+        <div>
+          <h3 class="rasp-panel-title"><i class="bi bi-code-square me-1"></i> Bypass Layer</h3>
+          <small class="text-muted">Hook dinamis dibuat dari indikator + target terkonfirmasi (hanya yang relevan).</small>
+        </div>
+        <div class="d-flex gap-1">
+          <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2" id="raspAutoSelect" title="Select recommended scripts">
+            <i class="bi bi-magic"></i>
+          </button>
+          <button type="button" class="btn btn-sm btn-primary py-0 px-2" id="raspBuildBtn">
+            <i class="bi bi-box-seam"></i> Build bundle
+          </button>
         </div>
       </div>
 
-      <!-- ============ step 4 ============ -->
-      <div class="card mb-3" id="raspStep4">
-        <div class="card-header d-flex justify-content-between align-items-center">
-          <h3 class="h6 mb-0"><i class="bi bi-code-square me-1"></i> 4. Bypass Layer</h3>
-          <div class="d-flex gap-1">
-            <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2" id="raspAutoSelect" title="Select recommended scripts">
-              <i class="bi bi-magic"></i>
-            </button>
-            <button type="button" class="btn btn-sm btn-primary py-0 px-2" id="raspBuildBtn">
-              <i class="bi bi-box-seam"></i> Build
-            </button>
-          </div>
+      <div id="raspHookPlan" class="rasp-hookplan border rounded p-2 small d-none"></div>
+
+      <div class="d-flex align-items-center flex-wrap gap-2 small my-2">
+        <div class="form-check mb-0">
+          <input class="form-check-input" type="checkbox" id="raspUseDynamic" checked>
+          <label class="form-check-label" for="raspUseDynamic">Gunakan dynamic hook plan</label>
         </div>
-        <div class="card-body d-flex flex-column gap-2">
-          <div class="small text-muted">Bypass layer dinamis: hook dibuat dari indikator &amp; evidence hasil scan (hanya hook relevan). Script statis di bawah tetap tersedia sebagai fallback manual.</div>
-          <div id="raspHookPlan" class="border rounded p-2 small d-none"></div>
-          <div class="d-flex align-items-center flex-wrap gap-2 small">
-            <div class="form-check mb-0">
-              <input class="form-check-input" type="checkbox" id="raspUseDynamic" checked>
-              <label class="form-check-label" for="raspUseDynamic">Gunakan dynamic hook plan</label>
-            </div>
-            <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2 d-none" id="raspPreviewDynamic">
-              <i class="bi bi-eye"></i> Preview dynamic
-            </button>
-          </div>
-          <div id="raspScriptGroups" class="d-flex flex-column gap-2">
+        <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2 d-none" id="raspPreviewDynamic">
+          <i class="bi bi-eye"></i> Preview dynamic
+        </button>
+      </div>
+
+      <div id="raspScriptGroups" class="d-flex flex-column gap-2">
+        <details class="rasp-fold rasp-scripts-fold">
+          <summary class="rasp-fold-summary">
+            <span><i class="bi bi-code-slash me-1"></i> Static fallback scripts</span>
+            <small class="text-muted">manual override</small>
+          </summary>
+          <div class="rasp-fold-body d-flex flex-column gap-2">
             {% for group, scripts in script_groups.items() %}
             <div>
               <div class="text-uppercase small text-muted fw-semibold mb-1">{{ group }}</div>
@@ -232,46 +255,53 @@
             </div>
             {% endfor %}
           </div>
-          <div id="raspCoverage" class="d-none">
-            <div class="text-uppercase small text-muted fw-semibold mb-1">Coverage</div>
-            <div class="table-responsive">
-              <table class="table table-sm mb-0">
-                <thead><tr><th>Layer</th><th>Status</th><th>Script</th><th>Hits</th></tr></thead>
-                <tbody id="raspCoverageRows"></tbody>
-              </table>
-            </div>
-          </div>
-          <div class="d-flex justify-content-between align-items-center mt-1">
-            <small class="text-muted" id="raspBundleMeta"></small>
-            <div class="d-flex gap-1">
-              <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2 d-none" id="raspPreviewBundle">
-                <i class="bi bi-eye"></i> Preview
-              </button>
-              <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2 d-none" id="raspSendRunner">
-                <i class="bi bi-send"></i> Send to Editor
-              </button>
-            </div>
-          </div>
+        </details>
+      </div>
+
+      <div id="raspCoverage" class="d-none mt-2">
+        <div class="text-uppercase small text-muted fw-semibold mb-1">Coverage</div>
+        <div class="table-responsive">
+          <table class="table table-sm mb-0">
+            <thead><tr><th>Layer</th><th>Status</th><th>Script</th><th>Hits</th></tr></thead>
+            <tbody id="raspCoverageRows"></tbody>
+          </table>
         </div>
       </div>
 
-      <!-- ============ step 5 ============ -->
-      <div class="card" id="raspStep5">
-        <div class="card-header d-flex justify-content-between align-items-center">
-          <h3 class="h6 mb-0"><i class="bi bi-robot me-1"></i> 5. Cocokkan dengan Bypass + AI</h3>
-          <div class="d-flex gap-1">
-            <button type="button" class="btn btn-sm btn-outline-primary py-0 px-2" id="raspMatchBtn">
-              <i class="bi bi-stars"></i> AI Match
-            </button>
-            <button type="button" class="btn btn-sm btn-success py-0 px-2" id="raspRunBtn">
-              <i class="bi bi-play-fill"></i> Run on device
-            </button>
-          </div>
+      <div class="d-flex justify-content-between align-items-center mt-2">
+        <small class="text-muted" id="raspBundleMeta"></small>
+        <div class="d-flex gap-1">
+          <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2 d-none" id="raspPreviewBundle">
+            <i class="bi bi-eye"></i> Preview
+          </button>
+          <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2 d-none" id="raspSendRunner">
+            <i class="bi bi-send"></i> Send to Editor
+          </button>
         </div>
-        <div class="card-body d-flex flex-column gap-2">
-          <div class="small text-muted">AI membandingkan layer yang terdeteksi dengan hook yang benar-benar ada di script, lalu mengusulkan hook penutup gap.</div>
+      </div>
+    </div>
+
+    <!-- ============ step 5: verify + AI + traffic ============ -->
+    <div class="rasp-panel" id="raspStep5" data-step-panel="5" role="tabpanel">
+      <div class="rasp-panel-head">
+        <div>
+          <h3 class="rasp-panel-title"><i class="bi bi-robot me-1"></i> Verifikasi Bypass + Traffic</h3>
+          <small class="text-muted">AI membandingkan layer vs hook; run di device; gate lulus → proxy + live traffic otomatis.</small>
+        </div>
+        <div class="d-flex gap-1">
+          <button type="button" class="btn btn-sm btn-outline-primary py-0 px-2" id="raspMatchBtn">
+            <i class="bi bi-stars"></i> AI Match
+          </button>
+          <button type="button" class="btn btn-sm btn-success py-0 px-2" id="raspRunBtn">
+            <i class="bi bi-play-fill"></i> Run on device
+          </button>
+        </div>
+      </div>
+
+      <div class="rasp-verify-grid">
+        <div class="rasp-verify-col">
           <div id="raspAiResult" class="d-none">
-            <div class="d-flex align-items-center gap-2 mb-2">
+            <div class="d-flex align-items-center gap-2 mb-1">
               <span class="badge" id="raspVerdict">-</span>
               <small class="text-muted" id="raspAiModel"></small>
             </div>
@@ -279,8 +309,9 @@
             <div id="raspAiLayers" class="d-flex flex-column gap-1"></div>
             <div id="raspGapHooks" class="mt-2"></div>
           </div>
-          <div id="raspAiEmpty" class="text-muted small">Belum ada AI match.</div>
-          <div id="raspRunPanel" class="d-none">
+          <div id="raspAiEmpty" class="rasp-empty text-muted small">Belum ada AI match.</div>
+
+          <div id="raspRunPanel" class="d-none mt-2">
             <div class="d-flex align-items-center gap-2 mb-1">
               <span class="text-uppercase small text-muted fw-semibold">Run output</span>
               <span class="badge" id="raspRunVerdict">-</span>
@@ -291,10 +322,10 @@
             </div>
             <div id="raspRunSteps" class="d-flex flex-wrap gap-1 mb-1"></div>
             <pre class="bg-body-tertiary border rounded p-2 small mb-0" id="raspRunOutput"
-                 style="min-height: 80px; max-height: 26vh; overflow:auto;"></pre>
+                 style="min-height: 78px; max-height: 24vh; overflow:auto;"></pre>
           </div>
 
-          <div id="raspGatePanel" class="border rounded p-2 d-none">
+          <div id="raspGatePanel" class="rasp-gate border rounded p-2 mt-2 d-none">
             <div id="raspCaptureLive" class="alert alert-success py-2 px-3 mb-2 small d-none"></div>
             <div class="d-flex align-items-center flex-wrap gap-2">
               <span class="text-uppercase small text-muted fw-semibold">Gate verifikasi bypass</span>
@@ -302,28 +333,29 @@
               <span class="small text-muted" id="raspGateMeta"></span>
               <button type="button" class="btn btn-sm btn-success py-0 px-2 ms-auto" id="raspGateProceedBtn" disabled
                       title="Buat task Mobile Pentest dan mulai capture traffic setelah gate lulus">
-                <i class="bi bi-broadcast me-1"></i> Lanjut Mobile Pentest + capture traffic
+                <i class="bi bi-broadcast me-1"></i> Mobile Pentest + traffic
               </button>
             </div>
             <div class="small mt-1" id="raspGateReason"></div>
             <div class="d-flex flex-wrap gap-1 mt-1" id="raspGateChips"></div>
             <pre class="bg-body-tertiary border rounded p-2 small mt-1 mb-0 d-none" id="raspGateProof"
-                 style="max-height: 18vh; overflow:auto;"></pre>
+                 style="max-height: 16vh; overflow:auto;"></pre>
             <div class="d-flex flex-wrap gap-2 align-items-center mt-2">
-              <input type="text" class="form-control form-control-sm" id="raspGateScope" style="max-width: 260px;"
+              <input type="text" class="form-control form-control-sm" id="raspGateScope" style="max-width: 230px;"
                      placeholder="Scope host (pisah koma, opsional)">
-              <select class="form-select form-select-sm" id="raspGateApproval" style="max-width: 200px;">
+              <select class="form-select form-select-sm" id="raspGateApproval" style="max-width: 180px;">
                 <option value="auto" selected>Approval otomatis</option>
                 <option value="manual">Approval manual</option>
               </select>
               <a href="/pentest" class="btn btn-sm btn-outline-primary py-0 px-2">
-                <i class="bi bi-diagram-3 me-1"></i> Buka Mobile Pentest
+                <i class="bi bi-diagram-3 me-1"></i> Mobile Pentest
               </a>
             </div>
           </div>
+        </div>
 
-          <!-- ============ live traffic (MTM proxy) ============ -->
-          <div id="raspTrafficPanel" class="border rounded p-2 mt-2">
+        <div class="rasp-verify-col">
+          <div id="raspTrafficPanel" class="rasp-traffic border rounded p-2">
             <div class="d-flex align-items-center flex-wrap gap-2 mb-1">
               <span class="text-uppercase small text-muted fw-semibold"><i class="bi bi-broadcast me-1"></i>Live traffic (MITM proxy)</span>
               <span class="badge bg-secondary" id="raspTrafficBadge">idle</span>
@@ -336,7 +368,7 @@
               </button>
             </div>
             <div class="small text-muted" id="raspTrafficInfo">Traffic muncul setelah gate lulus dan proxy + CA terpasang. Auto-start aktif setelah run sukses.</div>
-            <div class="table-responsive mt-1" style="max-height: 26vh; overflow:auto;">
+            <div class="table-responsive mt-1" style="max-height: 30vh; overflow:auto;">
               <table class="table table-sm mb-0 small">
                 <thead><tr><th>Method</th><th>Host / Path</th><th>Status</th><th>Size</th></tr></thead>
                 <tbody id="raspTrafficRows"></tbody>
@@ -346,28 +378,60 @@
         </div>
       </div>
     </div>
-  </div>
 
-  <div class="row g-3 mt-1">
-    <div class="col-12">
-      <div class="card">
-        <div class="card-header"><h3 class="h6 mb-0"><i class="bi bi-diagram-3 me-1"></i> Indicator Reference</h3></div>
-        <div class="card-body">
-          <div class="row g-3">
-            {% for group, indicators in indicator_groups.items() %}
-            <div class="col-md-6 col-xl-4">
-              <div class="fw-semibold small mb-1">{{ group }}</div>
-              <div class="d-flex flex-wrap gap-1">
-                {% for name in indicators.keys() %}
-                <span class="badge text-bg-dark font-monospace fw-normal">{{ name }}</span>
-                {% endfor %}
-              </div>
-            </div>
-            {% endfor %}
-          </div>
+    <div class="rasp-wizard-foot">
+      <button type="button" class="btn btn-sm btn-outline-secondary" id="raspPrevBtn" disabled>
+        <i class="bi bi-chevron-left"></i> Back
+      </button>
+      <span class="small text-muted text-center" id="raspStepHint">Step 1 dari 5 · pilih target</span>
+      <button type="button" class="btn btn-sm btn-primary" id="raspNextBtn">
+        Next <i class="bi bi-chevron-right"></i>
+      </button>
+    </div>
+  </section>
+
+  <div class="rasp-folds">
+    <details class="rasp-fold card" id="raspResumeCard">
+      <summary class="rasp-fold-summary">
+        <span><i class="bi bi-clock-history me-1"></i> Riwayat analisis</span>
+        <small class="text-muted">resume / prune</small>
+      </summary>
+      <div class="rasp-fold-body">
+        <div class="d-flex justify-content-end gap-1 mb-2">
+          <button type="button" class="btn btn-sm btn-outline-danger py-0 px-2" id="raspPruneBtn"
+                  title="Keep the 3 newest analyses, delete the rest">
+            <i class="bi bi-trash3"></i> Prune
+          </button>
+          <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2" id="raspRefreshHistory" title="Reload">
+            <i class="bi bi-arrow-clockwise"></i>
+          </button>
+        </div>
+        <div id="raspHistory" class="d-flex flex-column gap-1" style="max-height: 28vh; overflow:auto;">
+          <span class="text-muted small">Memuat...</span>
         </div>
       </div>
-    </div>
+    </details>
+
+    <details class="rasp-fold card">
+      <summary class="rasp-fold-summary">
+        <span><i class="bi bi-diagram-3 me-1"></i> Indicator reference</span>
+        <small class="text-muted">RASP + SSL pinning</small>
+      </summary>
+      <div class="rasp-fold-body">
+        <div class="row g-3">
+          {% for group, indicators in indicator_groups.items() %}
+          <div class="col-md-6 col-xl-4">
+            <div class="fw-semibold small mb-1">{{ group }}</div>
+            <div class="d-flex flex-wrap gap-1">
+              {% for name in indicators.keys() %}
+              <span class="badge text-bg-dark font-monospace fw-normal">{{ name }}</span>
+              {% endfor %}
+            </div>
+          </div>
+          {% endfor %}
+        </div>
+      </div>
+    </details>
   </div>
 
   <!-- preview modal -->

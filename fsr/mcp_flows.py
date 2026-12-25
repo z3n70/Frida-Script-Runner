@@ -466,7 +466,18 @@ def enrich_analysis(analysis, web_targets=None, timeout=180, use_mcp=True):
         return info
 
     layers = {}
-    if toolchain.find_craft_cli():
+    deep = analysis.get("deep") if isinstance(analysis.get("deep"), dict) else {}
+    deep_engines = list(deep.get("engines") or [])
+    deep_craft = "craft-anything" in deep_engines
+    if deep_craft:
+        # Deep pass already parsed package/app-graph/class/method/NSC evidence.
+        info["used"] = True
+        for eng in deep_engines:
+            if eng in ("rea", "craft-anything", "ghidra") and eng not in info["engines"]:
+                info["engines"].append(eng)
+        layers = _merge_layers(layers, deep.get("layers") or {})
+        info["notes"].append("Craft/REA deep evidence reused (no duplicate package pass)")
+    elif toolchain.find_craft_cli():
         craft = craft_package_analysis(analysis.get("apk_path"), timeout=timeout)
         info["craft_anything"] = craft
         if craft.get("ok"):
