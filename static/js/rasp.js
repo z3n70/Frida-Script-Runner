@@ -33,6 +33,14 @@
   const sendRunner = $('raspSendRunner');
   const hookPlanBox = $('raspHookPlan');
   const previewDynamic = $('raspPreviewDynamic');
+  const trafficPanel = $('raspTrafficPanel');
+  const trafficRows = $('raspTrafficRows');
+  const trafficBadge = $('raspTrafficBadge');
+  const trafficMeta = $('raspTrafficMeta');
+  const trafficInfo = $('raspTrafficInfo');
+  const trafficStartBtn = $('raspTrafficStartBtn');
+  const trafficStopBtn = $('raspTrafficStopBtn');
+  let trafficTimer = null;
 
   const matchBtn = $('raspMatchBtn');
   const runBtn = $('raspRunBtn');
@@ -242,6 +250,112 @@
     state.gate = null;
     $('raspGatePanel').classList.add('d-none');
     $('raspGateProceedBtn').disabled = true;
+    stopTrafficPolling();
+    renderTraffic({ task_id: null, summary: {}, traffic: [] }, 'idle');
+  }
+
+  function stopTrafficPolling() {
+    if (trafficTimer) { clearInterval(trafficTimer); trafficTimer = null; }
+  }
+
+  function renderTraffic(data, stateLabel) {
+    if (!trafficPanel) return;
+    const summary = data.summary || {};
+    const items = data.traffic || [];
+    const taskId = data.task_id || null;
+    const label = stateLabel || (taskId ? 'capturing' : 'idle');
+    trafficBadge.textContent = label;
+    trafficBadge.className = 'badge ' + (taskId ? 'bg-success' : 'bg-secondary');
+    trafficMeta.textContent = taskId
+      ? `task ${taskId} · ${summary.requests || 0} req · ${summary.hosts || 0} host · ${summary.endpoints || 0} endpoint`
+      : '';
+    if (items.length) {
+      trafficRows.innerHTML = items.map((t) => {
+        const host = (t.host || '') + (t.path || '');
+        const status = t.status || '---';
+        const cls = status >= 500 ? 'text-danger' : status >= 400 ? 'text-warning' : status >= 300 ? 'text-info' : 'text-success';
+        return `<tr><td class="font-monospace">${esc(t.method || '')}</td>
+          <td class="text-truncate" style="max-width:320px" title="${esc((t.scheme || '') + '://' + host)}">${esc(host)}</td>
+          <td class="${cls} font-monospace">${esc(String(status))}</td>
+          <td class="font-monospace">${esc(String(t.size || 0))} B</td></tr>`;
+      }).join('');
+    } else {
+      trafficRows.innerHTML = `<tr><td colspan="4" class="text-muted">${taskId ? 'Belum ada request terekam (buka app / pancing traffic).' : 'Belum ada session capture.'}</td></tr>`;
+    }
+    const canStart = !!(state.gate && state.gate.passed) && !taskId;
+    trafficStartBtn.disabled = !canStart;
+    trafficStartBtn.classList.toggle('d-none', !!taskId);
+    trafficStopBtn.classList.toggle('d-none', !taskId);
+    if (taskId) {
+      const sess = data.session || {};
+      const proxy = sess.proxy || {};
+      const tr = (state.gate && state.gate.traffic_capture) || {};
+      const live = !!(tr.live || sess.traffic_proxy_routed);
+      trafficInfo.textContent = live
+        ? `Capture live: bypass ${sess.script || '-'} · proxy ${(proxy.host || '-') + ':' + (proxy.port || '-')} · CA ${(tr.ca || sess.ca || {}).installed ? 'terpasang' : 'cek'}.`
+        : 'Session capture dibuat tetapi proxy belum aktif; klik Start proxy + capture.';
+    } else if (state.gate && state.gate.passed) {
+      trafficInfo.textContent = 'Gate lulus. Klik Start proxy + capture untuk memulai proxy MITM + CA + bypass persisten.';
+    } else {
+      trafficInfo.textContent = 'Traffic muncul setelah gate lulus dan proxy + CA terpasang.';
+    }
+  }
+
+  function startTrafficPolling() {
+    stopTrafficPolling();
+    trafficTimer = setInterval(fetchTraffic, 2000);
+  }
+
+  function fetchTraffic() {
+    if (!state.analysisId) return;
+    jsonFetch(`/rasp/analyze/${state.analysisId}/traffic?limit=60`).then(({ data }) => {
+      if (!data.success) return;
+      renderTraffic(data);
+      if (data.task_id) startTrafficPolling();
+      else stopTrafficPolling();
+    }).catch(() => {});
+  }
+
+  function startRaspCapture() {
+    if (!state.analysisId) return;
+    if (!state.gate || !state.gate.passed) { showFeedback('Gate belum lulus.', 'warning'); return; }
+    const btn = trafficStartBtn;
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Menyiapkan proxy...';
+    const scope = ($('raspGateScope').value || '').split(/[,\n]/).map((s) => s.trim()).filter(Boolean);
+    jsonFetch(`/rasp/analyze/${state.analysisId}/capture`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ package: state.package || state.target || '', include_gaps: true, wait_seconds: 4, scope }),
+    }).then(({ data }) => {
+      if (!data.success) {
+        showFeedback('Capture gagal: ' + (data.error || 'unknown'), 'danger');
+        return;
+      }
+      showFeedback('Capture live dimulai (proxy + bypass). Traffic akan muncul di panel Live traffic.', 'success');
+      const cap = data.capture || {};
+      const s = data.session || {};
+      renderCaptureLive(data.task && data.task.id ? data.task.id : '', (data.capture && data.capture.proxy) || s.proxy || {}, (data.capture && data.capture.ca) || s.ca || {});
+      fetchTraffic();
+    }).catch((err) => showFeedback('Error: ' + err.message, 'danger'))
+      .finally(() => {
+        btn.disabled = false;
+        btn.innerHTML = '<i class="bi bi-play-fill"></i> Start proxy + capture';
+      });
+  }
+
+  function renderCaptureLive(taskId, proxy, ca) {
+    const live = $('raspCaptureLive');
+    if (!live) return;
+    if (!taskId) { live.classList.add('d-none'); return; }
+    live.classList.remove('d-none');
+    live.innerHTML = `<div class="d-flex flex-wrap align-items-center gap-2">
+        <span class="badge text-bg-success">Capture live</span>
+        <span>Task <a href="/pentest?task=${encodeURIComponent(taskId)}" class="fw-semibold">${esc(taskId)}</a></span>
+        <span>proxy <code>${esc((proxy.host || '-') + ':' + (proxy.port || '-'))}</code> ${esc(proxy.routing || '')}</span>
+        <span>CA ${ca.installed ? 'terpasang' : (ca.needed ? 'gagal dipasang' : 'sudah ada')}</span>
+        <a class="btn btn-sm btn-outline-primary py-0 px-2 ms-auto" href="/pentest?task=${encodeURIComponent(taskId)}">Buka Mobile Pentest</a>
+      </div>`;
   }
 
   function renderPreflight(pre) {
@@ -765,6 +879,14 @@
     btn.title = passed
       ? 'Buat task Mobile Pentest dan mulai capture traffic'
       : 'Gate belum lulus: perbaiki bypass lalu run ulang';
+    if (trafficStartBtn) trafficStartBtn.disabled = !passed;
+    if (passed) {
+      const tr = gate.traffic_capture || {};
+      if (tr.task_id) {
+        renderCaptureLive(tr.task_id, tr.proxy || {}, tr.ca || {});
+        fetchTraffic();
+      }
+    }
   }
 
   function proceedToPentest() {
@@ -820,6 +942,34 @@
       btn.disabled = false;
       btn.innerHTML = '<i class="bi bi-broadcast me-1"></i> Lanjut Mobile Pentest + capture traffic';
     });
+  }
+
+  function handleCaptureResult(data) {
+    const cap = data && data.capture;
+    if (!cap) return;
+    const inner = cap.capture || cap;
+    const task = cap.task || {};
+    const taskId = task.id || cap.task_id || data.capture_task_id || '';
+    const proxy = inner.proxy || cap.proxy || {};
+    const ca = inner.ca || cap.ca || {};
+    if (cap.success && taskId) {
+      state.captureTaskId = taskId;
+      $('raspGateProceedBtn').disabled = false;
+      renderCaptureLive(taskId, proxy, ca);
+      if (state.gate) {
+        state.gate.traffic_capture = Object.assign({}, state.gate.traffic_capture || {}, {
+          live: true, task_id: taskId, proxy, ca,
+        });
+      }
+      renderTraffic({ task_id: taskId, summary: {}, traffic: [], session: cap.session || {} }, 'capturing');
+      fetchTraffic();
+      return;
+    }
+    if (cap.error) showFeedback('Auto capture gagal: ' + cap.error, 'warning');
+    if (data.passed) {
+      renderTraffic({ task_id: null, summary: {}, traffic: [] }, 'idle');
+      if (trafficInfo) trafficInfo.textContent = 'Gate lulus. Klik Start proxy + capture untuk memulai proxy MITM + CA + bypass persisten.';
+    }
   }
 
   function renderRun(data) {
@@ -894,7 +1044,11 @@
     jsonFetch(`/rasp/analyze/${state.analysisId}/run`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ package: pkg, include_gaps: true, wait_seconds: 6 }),
+      body: JSON.stringify({
+        package: pkg, include_gaps: true, wait_seconds: 6,
+        auto_capture: $('raspAutoCapture') ? $('raspAutoCapture').checked : true,
+        scope: ($('raspGateScope').value || '').split(/[,\n]/).map((s) => s.trim()).filter(Boolean),
+      }),
     }).then(({ data }) => {
       if (!data.success) {
         showFeedback(data.error || 'Run failed', 'danger');
@@ -902,6 +1056,7 @@
         return;
       }
       renderRun(data);
+      handleCaptureResult(data);
     }).catch((err) => showFeedback('Error: ' + err.message, 'danger'))
       .finally(() => {
         runBtn.disabled = false;
@@ -932,6 +1087,8 @@
     body.append('wait_seconds', '6');
     body.append('include_ssl', $('raspIncludeSsl') ? ($('raspIncludeSsl').checked ? 'true' : 'false') : 'true');
     body.append('use_mcp', $('raspUseMcp') ? ($('raspUseMcp').checked ? 'true' : 'false') : 'true');
+    body.append('auto_capture', $('raspAutoCapture') ? ($('raspAutoCapture').checked ? 'true' : 'false') : 'true');
+    if ($('raspGateScope') && $('raspGateScope').value.trim()) body.append('scope', $('raspGateScope').value.trim());
 
     jsonFetch('/rasp/auto', { method: 'POST', body }).then(({ data }) => {
       if (!data.success) {
@@ -966,6 +1123,7 @@
       }
       if (data.run && data.run.success) renderRun(data.run);
       else if (data.run) showFeedback(data.run.error || 'Pipeline selesai tanpa run.', 'warning');
+      handleCaptureResult(data);
       if (data.verdict || data.ai) {
         renderAi({ ai: data.ai, coverage: data.coverage, degraded: data.degraded });
       }
@@ -1000,6 +1158,19 @@
       .finally(() => { btn.disabled = false; });
   });
   $('raspGateProceedBtn').addEventListener('click', proceedToPentest);
+  if (trafficStartBtn) trafficStartBtn.addEventListener('click', startRaspCapture);
+  if (trafficStopBtn) trafficStopBtn.addEventListener('click', () => {
+    if (!state.analysisId) return;
+    jsonFetch('/api/capture/live/stop', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ analysis_id: state.analysisId }),
+    }).then(({ data }) => {
+      showFeedback(data.success ? 'Capture live dihentikan.' : (data.error || 'Gagal stop capture'), data.success ? 'success' : 'danger');
+      stopTrafficPolling();
+      fetchTraffic();
+    }).catch((err) => showFeedback('Error: ' + err.message, 'danger'));
+  });
   $('raspStopBtn').addEventListener('click', () => {
     jsonFetch('/rasp/stop', { method: 'POST' }).then(({ data }) => {
       showFeedback(data.was_running ? 'Proses Frida dihentikan.' : 'Tidak ada proses yang berjalan.', 'info');

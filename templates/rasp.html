@@ -126,6 +126,10 @@
                 <input class="form-check-input" type="checkbox" id="raspUseMcp" name="use_mcp" value="true" checked>
                 <label class="form-check-label small" for="raspUseMcp" title="Craft Anything + Lightpanda evidence + Android MCP UI trigger">MCP enrichment</label>
               </div>
+              <div class="form-check">
+                <input class="form-check-input" type="checkbox" id="raspAutoCapture" name="auto_capture" value="true" checked>
+                <label class="form-check-label small" for="raspAutoCapture" title="Setelah gate lulus: pasang CA, start recording proxy, route device, dan buka persistent bypass untuk traffic capture">Auto proxy + traffic</label>
+              </div>
             </div>
 
             <button type="submit" class="btn btn-primary btn-sm w-100 mt-3" id="raspAnalyzeBtn">
@@ -315,6 +319,28 @@
               <a href="/pentest" class="btn btn-sm btn-outline-primary py-0 px-2">
                 <i class="bi bi-diagram-3 me-1"></i> Buka Mobile Pentest
               </a>
+            </div>
+          </div>
+
+          <!-- ============ live traffic (MTM proxy) ============ -->
+          <div id="raspTrafficPanel" class="border rounded p-2 mt-2">
+            <div class="d-flex align-items-center flex-wrap gap-2 mb-1">
+              <span class="text-uppercase small text-muted fw-semibold"><i class="bi bi-broadcast me-1"></i>Live traffic (MITM proxy)</span>
+              <span class="badge bg-secondary" id="raspTrafficBadge">idle</span>
+              <small class="text-muted" id="raspTrafficMeta"></small>
+              <button type="button" class="btn btn-sm btn-outline-success py-0 px-2 ms-auto" id="raspTrafficStartBtn" disabled>
+                <i class="bi bi-play-fill"></i> Start proxy + capture
+              </button>
+              <button type="button" class="btn btn-sm btn-outline-danger py-0 px-2 d-none" id="raspTrafficStopBtn">
+                <i class="bi bi-stop-fill"></i> Stop capture
+              </button>
+            </div>
+            <div class="small text-muted" id="raspTrafficInfo">Traffic muncul setelah gate lulus dan proxy + CA terpasang. Auto-start aktif setelah run sukses.</div>
+            <div class="table-responsive mt-1" style="max-height: 26vh; overflow:auto;">
+              <table class="table table-sm mb-0 small">
+                <thead><tr><th>Method</th><th>Host / Path</th><th>Status</th><th>Size</th></tr></thead>
+                <tbody id="raspTrafficRows"></tbody>
+              </table>
             </div>
           </div>
         </div>

@@ -2257,6 +2257,37 @@ def _handle_rasp_auto(force_ssl=False):
             web_targets=web_targets,
             dynamic_mode=dynamic_mode,
         )
+        # Optional automatic proxy + live traffic capture right after a passed gate.
+        if (
+            result.get("success")
+            and result.get("passed")
+            and payload.get("auto_capture", request.form.get("auto_capture", "true"))
+            not in (False, "false", "0", "no", "False")
+        ):
+            try:
+                aid = result.get("analysis_id")
+                analysis = _get_analysis(aid) if aid else None
+                if analysis is not None:
+                    capture = _start_live_capture(
+                        analysis, package,
+                        include_gaps=True,
+                        wait_seconds=min(8, max(2, wait_seconds)),
+                        auto_start=False,
+                        scope=payload.get("scope"),
+                    )
+                    result["capture"] = capture
+                    result["live_capture"] = bool(capture.get("success"))
+                    result["capture_task_id"] = (capture.get("task") or {}).get("id")
+                    analysis["last_capture"] = {
+                        "success": bool(capture.get("success")),
+                        "task_id": (capture.get("task") or {}).get("id"),
+                        "error": capture.get("error"),
+                        "at": time.time(),
+                    }
+                    _save_analysis(analysis)
+            except Exception as exc:
+                log_to_fsr_logs(f"[RASP] pipeline auto capture failed: {exc}")
+                result["capture"] = {"success": False, "error": str(exc)}
         status = 200 if result.get("success") else 500
         return jsonify(result), status
     except Exception as exc:
@@ -2315,6 +2346,7 @@ def _list_analyses():
                     "task_id": session.get("task_id"),
                     "stopped_at": session.get("stopped_at"),
                 },
+                "last_capture": data.get("last_capture") if isinstance(data.get("last_capture"), dict) else None,
             }
         )
     items.sort(key=lambda i: i.get("created_at") or 0, reverse=True)
@@ -3010,6 +3042,110 @@ def _execute_bundle(analysis, package, include_gaps=True, wait_seconds=6, post_c
     }
 
 
+def _start_live_capture(analysis, package=None, include_gaps=True, wait_seconds=4, auto_start=False, scope=None):
+    """Start (or reuse) proxy + persistent bypass + traffic capture for a passed gate."""
+    from fsr import state as fsr_state
+
+    aid = analysis.get("id")
+    sess = _BYPASS_SESSIONS.get(aid) or {}
+    task_id = sess.get("task_id")
+    if task_id and fsr_state.process_running() and fsr_state.process_owner == "pentest":
+        from fsr import pentest_graph as graph
+        task = graph.get_task(task_id)
+        return {
+            "success": True,
+            "reused": True,
+            "task": task,
+            "session": {k: v for k, v in sess.items() if k not in ("output", "run_path")},
+            "capture": {"proxy": sess.get("proxy") or {}, "ca": sess.get("ca") or {}},
+        }
+    from fsr import pentest_routes as pentest_routes
+
+    data = {
+        "analysis_id": analysis.get("id"),
+        "package": package or analysis.get("package") or analysis.get("target") or "",
+        "traffic": True,
+        "rasp_bypass": True,
+        "include_gaps": include_gaps,
+        "wait_seconds": wait_seconds,
+        "auto_start": bool(auto_start),
+        "approval_mode": "auto",
+    }
+    if scope:
+        data["scope"] = scope
+    response = pentest_routes._pentest_from_rasp_impl(data)
+    status = 200
+    if isinstance(response, tuple):
+        response, status = response[0], response[1]
+    payload = response.get_json(silent=True) if hasattr(response, "get_json") else response
+    if not isinstance(payload, dict):
+        return {"success": False, "error": "capture bridge returned an invalid response"}
+    if not payload.get("success"):
+        payload.setdefault("status", status)
+    return payload
+
+
+@app.route("/rasp/analyze/<analysis_id>/capture", methods=["POST"])
+def rasp_auto_capture(analysis_id):
+    """Start live traffic capture (proxy + CA + persistent bypass) after a passed gate."""
+    analysis = _get_analysis(analysis_id)
+    if not analysis:
+        return jsonify({"success": False, "error": "Unknown analysis"}), 404
+    payload = request.get_json(silent=True) or {}
+    package = (payload.get("package") or analysis.get("package") or analysis.get("target") or "").strip()
+    gate = analysis.get("gate") or {}
+    if not gate.get("passed") and not payload.get("force"):
+        return jsonify({
+            "success": False,
+            "error": "RASP bypass gate belum lulus: " + (gate.get("reason") or "jalankan bypass dan verifikasi dulu"),
+            "gate": gate,
+        }), 409
+    res = _start_live_capture(
+        analysis, package,
+        include_gaps=bool(payload.get("include_gaps", True)),
+        wait_seconds=int(payload.get("wait_seconds", 4)),
+        auto_start=bool(payload.get("auto_start", False)),
+        scope=payload.get("scope"),
+    )
+    return jsonify(res), (200 if res.get("success") else 422)
+
+
+@app.route("/rasp/analyze/<analysis_id>/traffic", methods=["GET"])
+def rasp_capture_traffic(analysis_id):
+    """Return recorded traffic for the analysis' live capture session."""
+    from fsr import pentest_graph as graph
+
+    analysis = _get_analysis(analysis_id)
+    if not analysis:
+        return jsonify({"success": False, "error": "Unknown analysis"}), 404
+    sess = _BYPASS_SESSIONS.get(analysis_id) or analysis.get("capture_session") or {}
+    task_id = sess.get("task_id")
+    if not task_id:
+        return jsonify({"success": True, "task_id": None, "summary": {}, "traffic": []})
+    summary = graph.traffic_summary(task_id)
+    rows = graph.list_traffic(task_id=task_id, limit=int(request.args.get("limit", 80)))
+    for r in rows:
+        r.pop("req_body", None)
+        r.pop("resp_body", None)
+    return jsonify({
+        "success": True,
+        "task_id": task_id,
+        "summary": summary,
+        "traffic": rows,
+        "session": {k: v for k, v in sess.items() if k not in ("output", "run_path")},
+    })
+
+
+@app.route("/rasp/analyze/<analysis_id>/dynamic-plan", methods=["GET"])
+def rasp_dynamic_plan(analysis_id):
+    """Return the last generated dynamic hook plan (useful for debugging)."""
+    analysis = _get_analysis(analysis_id)
+    if not analysis:
+        return jsonify({"success": False, "error": "Unknown analysis"}), 404
+    return jsonify({"success": True, "dynamic": analysis.get("dynamic") or None,
+                    "hook_plan": _hook_plan_preview(analysis)})
+
+
 @app.route("/rasp/analyze/<analysis_id>/run", methods=["POST"])
 def rasp_run(analysis_id):
     """Run the built bundle (plus AI gap hooks) against the target on device."""
@@ -3040,6 +3176,36 @@ def rasp_run(analysis_id):
     result["passed"] = bool(gate.get("passed"))
     result["preflight"] = pre
     _save_analysis(analysis)
+    if result["passed"] and payload.get("auto_capture", True):
+        try:
+            capture = _start_live_capture(
+                analysis, package,
+                include_gaps=include_gaps,
+                wait_seconds=min(8, max(2, wait_seconds)),
+                auto_start=False,
+                scope=payload.get("scope"),
+            )
+            result["capture"] = capture
+            gate["traffic_capture"] = {
+                "ready": True,
+                "auto_start": True,
+                "task_id": (capture.get("task") or {}).get("id"),
+                "proxy": (capture.get("capture") or {}).get("proxy"),
+                "ca": (capture.get("capture") or {}).get("ca"),
+                "live": bool(capture.get("success")),
+                "error": capture.get("error"),
+            }
+            analysis["gate"] = gate
+            analysis["last_capture"] = {
+                "task_id": (capture.get("task") or {}).get("id"),
+                "success": bool(capture.get("success")),
+                "error": capture.get("error"),
+                "at": time.time(),
+            }
+            _save_analysis(analysis)
+        except Exception as exc:
+            log_to_fsr_logs(f"[RASP] auto capture failed: {exc}")
+            result["capture"] = {"success": False, "error": str(exc)}
     return jsonify(result)
 
 

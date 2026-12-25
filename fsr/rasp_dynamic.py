@@ -108,6 +108,23 @@ function safeMany(layers, name, fn) {
         return false;
     }
 }
+function findExport(name) {
+    try { if (typeof Module !== 'undefined' && Module.getGlobalExportByName) { var a = Module.getGlobalExportByName(name); if (a) return a; } } catch (e) {}
+    try { if (typeof Module !== 'undefined' && Module.findExportByName) { var b = Module.findExportByName(null, name); if (b) return b; } } catch (e) {}
+    try {
+        if (typeof Process !== 'undefined') {
+            var libs = ['libc.so', 'libssl.so', 'libflutter.so', 'libcrypto.so'];
+            for (var i = 0; i < libs.length; i++) {
+                try {
+                    var m = Process.getModuleByName(libs[i]);
+                    if (m.findExportByName) { var c = m.findExportByName(name); if (c) return c; }
+                    if (m.getExportByName) { var d = m.getExportByName(name); if (d) return d; }
+                } catch (e2) { /* try next module */ }
+            }
+        }
+    } catch (e) {}
+    return null;
+}
 function hookAll(method, impl) {
     if (!method) throw new Error('method missing');
     var overloads = method.overloads || [];
@@ -519,7 +536,7 @@ _SSL_HOSTNAME_JS = """
 
 _SSL_NATIVE_JS = """
     safeMany(['SSL Pinning'], 'native SSL_get_verify_result -> 0', function () {
-        var addr = Module.findExportByName(null, 'SSL_get_verify_result');
+        var addr = findExport('SSL_get_verify_result');
         if (!addr) throw new Error('SSL_get_verify_result not found');
         Interceptor.attach(addr, {
             onLeave: function (retval) {
@@ -528,13 +545,66 @@ _SSL_NATIVE_JS = """
         });
     });
     safeMany(['SSL Pinning'], 'native ssl_crypto_x509_session_verify_cert_chain -> 1', function () {
-        var addr = Module.findExportByName(null, 'ssl_crypto_x509_session_verify_cert_chain');
+        var addr = findExport('ssl_crypto_x509_session_verify_cert_chain');
         if (!addr) throw new Error('ssl_crypto_x509_session_verify_cert_chain not found');
         Interceptor.attach(addr, {
             onLeave: function (retval) {
                 try { retval.replace(ptr(1)); hit('SSL Pinning', 'session_verify_cert_chain -> 1'); } catch (e) { /* ignore */ }
             }
         });
+    });
+"""
+
+_NATIVE_EXIT_GUARD_JS = """
+    safeMany(@@LAYERS@@, 'native _exit/exit/kill/abort guard', function () {
+        if (typeof Interceptor === 'undefined' || typeof NativeCallback === 'undefined') {
+            throw new Error('native API unavailable');
+        }
+        function stack() {
+            try {
+                if (typeof Thread === 'undefined' || typeof Backtracer === 'undefined') return '';
+                var frames = Thread.backtrace(null, Backtracer.ACCURATE);
+                return frames.slice(0, 8).map(function (a) {
+                    try { return String(DebugSymbol.fromAddress(a)); } catch (e) { return a.toString(); }
+                }).join(' <- ');
+            } catch (e) { return ''; }
+        }
+        function replaceVoid(name, sig) {
+            var addr = findExport(name);
+            if (!addr) return false;
+            Interceptor.replace(addr, new NativeCallback(function () {
+                try {
+                    var first = arguments.length ? arguments[0] : '';
+                    hit(@@PRIMARY_LAYER@@, 'native ' + name + '(' + first + ') blocked ' + stack());
+                } catch (e) { /* ignore */ }
+            }, 'void', sig || ['int']));
+            return true;
+        }
+        var applied = 0;
+        if (replaceVoid('exit', ['int'])) applied++;
+        if (replaceVoid('_exit', ['int'])) applied++;
+        if (replaceVoid('_Exit', ['int'])) applied++;
+        try {
+            var killAddr = findExport('kill');
+            if (killAddr) {
+                Interceptor.replace(killAddr, new NativeCallback(function (pid, sig) {
+                    try { hit(@@PRIMARY_LAYER@@, 'native kill(' + pid + ',' + sig + ') blocked ' + stack()); } catch (e) { /* ignore */ }
+                    return 0;
+                }, 'int', ['int', 'int']));
+                applied++;
+            }
+        } catch (e) { /* ignore */ }
+        try {
+            var raiseAddr = findExport('raise');
+            if (raiseAddr) {
+                Interceptor.replace(raiseAddr, new NativeCallback(function (sig) {
+                    try { hit(@@PRIMARY_LAYER@@, 'native raise(' + sig + ') blocked ' + stack()); } catch (e) { /* ignore */ }
+                    return 0;
+                }, 'int', ['int']));
+                applied++;
+            }
+        } catch (e) { /* ignore */ }
+        if (!applied) throw new Error('no exit symbols found');
     });
 """
 
@@ -826,6 +896,12 @@ def build_hook_plan(analysis, mode="default"):
             "System.exit / killProcess guard",
             "Block app self-termination (System.exit, Runtime.exit/halt, killProcess) and log the caller stack.",
         )
+        add(
+            "native_exit_guard",
+            rasp_layers,
+            "native _exit/exit/kill/abort guard",
+            "Block native self-termination (_exit/exit/abort/kill/raise) and log the backtrace.",
+        )
 
     if integ:
         add(
@@ -1008,6 +1084,7 @@ def _js_block(module_id, layers, targets=None):
         "integrity_installer": _INTEGRITY_INSTALLER_JS,
         "integrity_signatures": _INTEGRITY_SIGNATURES_JS,
         "exit_guard": _EXIT_GUARD_JS,
+        "native_exit_guard": _NATIVE_EXIT_GUARD_JS,
         "ssl_okhttp": _SSL_OKHTTP_JS,
         "ssl_trustkit": _SSL_TRUSTKIT_JS,
         "ssl_trustmanager": _SSL_TRUSTMANAGER_JS,

@@ -194,9 +194,15 @@ auto-detected and enabled when their binaries are present.
   If verification fails, `_self_verify` tries: minimal dynamic plan (baseline
   hooks only) → reversed order → single-script isolation → fresh AI match.
 - **Auto (full)** / `POST /rasp/auto` and `POST /rasp/auto-ssl` accept:
-  `include_ssl=true`, `use_mcp=true`, `dynamic_mode=default|minimal`, optional
-  `web_targets`, and an optional Android MCP `trigger` such as
+  `include_ssl=true`, `use_mcp=true`, `dynamic_mode=default|minimal`,
+  `auto_capture=true` (default), optional `web_targets` and `scope`, and an
+  optional Android MCP `trigger` such as
   `{"steps":[{"action":"click_text","text":"Login"}]}`.
+  When the gate passes, FSR automatically installs the proxy CA, starts the
+  recording MITM proxy, routes the device, and relaunches the app under a
+  persistent bypass session; the RASP page shows a **Live traffic (MITM proxy)**
+  panel that polls `/rasp/analyze/<id>/traffic`. Manual endpoints:
+  `POST /rasp/analyze/<id>/capture` and `GET /rasp/analyze/<id>/traffic`.
   `GET /rasp/analyze/<id>/hook-plan` previews the dynamic hook plan.
 - Pipeline stages: acquire APK → smali scan (RASP + SSL) → native analysis
   (`rea` / `ghidra` / `craft` / `both` / `smart` / `all`; native `.so` for the
