@@ -4,12 +4,9 @@ colorama
 asn1crypto
 bcrypt
 cffi
-colorama
 cryptography
-enum34
 frida-tools
 idna
-ipaddress
 paramiko
 prompt-toolkit
 pyasn1

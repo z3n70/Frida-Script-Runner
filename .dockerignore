@@ -25,3 +25,14 @@ venv/
 .DS_Store
 README.md
 *.md
+.env
+.env.*
+!.env.example
+.config.toml
+config/*.json
+config/*.json.tmp
+config/*.db*
+config/pentest_ca/
+tmp/
+*.pem
+*.key

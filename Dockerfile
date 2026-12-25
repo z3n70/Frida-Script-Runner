@@ -29,10 +29,9 @@ RUN mkdir -p $ANDROID_SDK_ROOT/cmdline-tools \
 WORKDIR /app
 
 # Copy requirements and install Python dependencies
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+COPY requirements.lock .
+RUN pip install --no-cache-dir -r requirements.lock
 
-# Ensure objection CLI is available (redundant if in requirements, but explicit for clarity)
 
 # Copy application code
 COPY . .

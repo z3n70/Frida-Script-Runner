@@ -1,0 +1,122 @@
+androidkit==0.1.2
+    # via -r requirements.txt
+asn1crypto==1.5.1
+    # via -r requirements.txt
+bcrypt==5.1.0
+    # via
+    #   -r requirements.txt
+    #   paramiko
+bidict==0.24.1
+    # via python-socketio
+blinker==1.9.0
+    # via
+    #   flask
+    #   flask-socketio
+certifi==2026.11.20
+    # via requests
+cffi==2.1.1
+    # via
+    #   -r requirements.txt
+    #   cryptography
+    #   pynacl
+charset-normalizer==3.5.3
+    # via requests
+click==8.5.1
+    # via
+    #   flask
+    #   flask-socketio
+colorama==0.4.6
+    # via
+    #   -r requirements.txt
+    #   frida-tools
+cryptography==51.0.1
+    # via
+    #   -r requirements.txt
+    #   paramiko
+flask==3.1.3
+    # via
+    #   -r requirements.txt
+    #   flask-socketio
+flask-socketio==5.7.3
+    # via -r requirements.txt
+frida==17.32.3
+    # via frida-tools
+frida-tools==14.13.2
+    # via -r requirements.txt
+h11==0.16.0
+    # via wsproto
+idna==3.22
+    # via
+    #   -r requirements.txt
+    #   requests
+invoke==3.0.3
+    # via paramiko
+itsdangerous==2.2.0
+    # via flask
+jinja2==3.1.6
+    # via
+    #   flask
+    #   flask-socketio
+markupsafe==3.0.4
+    # via
+    #   flask
+    #   jinja2
+    #   werkzeug
+paramiko==5.1.0
+    # via
+    #   -r requirements.txt
+    #   scp
+prompt-toolkit==3.0.53
+    # via
+    #   -r requirements.txt
+    #   frida-tools
+pyasn1==0.6.5
+    # via -r requirements.txt
+pycparser==3.12
+    # via
+    #   -r requirements.txt
+    #   cffi
+pygments==2.21.1
+    # via
+    #   -r requirements.txt
+    #   frida-tools
+pynacl==1.6.2
+    # via
+    #   -r requirements.txt
+    #   paramiko
+python-engineio==4.16.0
+    # via python-socketio
+python-socketio==5.20.0
+    # via flask-socketio
+requests==2.34.2
+    # via
+    #   -r requirements.txt
+    #   androidkit
+scp==0.16.2
+    # via -r requirements.txt
+selectolax==1.0.2
+    # via androidkit
+simple-websocket==1.2.2
+    # via python-engineio
+six==1.17.0
+    # via -r requirements.txt
+tqdm==4.70.2
+    # via -r requirements.txt
+typing-extensions==4.16.0
+    # via bidict
+urllib3==2.8.1
+    # via requests
+wcwidth==0.9.6
+    # via
+    #   -r requirements.txt
+    #   prompt-toolkit
+websockets==13.1
+    # via frida-tools
+werkzeug==3.1.9
+    # via
+    #   flask
+    #   flask-socketio
+wget==3.2
+    # via -r requirements.txt
+wsproto==1.3.2
+    # via simple-websocket

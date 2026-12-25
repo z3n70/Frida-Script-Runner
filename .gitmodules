@@ -1,0 +1,12 @@
+[submodule "tools/arthook"]
+	path = tools/arthook
+	url = https://github.com/aimardcr/ArtHook
+[submodule "tools/blutter"]
+	path = tools/blutter
+	url = https://github.com/worawit/blutter
+[submodule "tools/dexunprotector"]
+	path = tools/dexunprotector
+	url = https://github.com/karjok/dexunprotector
+[submodule "tools/kinjector"]
+	path = tools/kinjector
+	url = https://github.com/aimardcr/KInjector

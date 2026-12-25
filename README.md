@@ -95,7 +95,7 @@ git clone https://github.com/z3n70/Frida-Script-Runner.git
 cd Frida-Script-Runner
 
 2. Install Dependencies:
-pip3 install -r requirements.txt
+pip3 install -r requirements.lock
 
 3. Run The Application:
 python3.11 frida_script.py
@@ -289,3 +289,17 @@ Contributions welcome! Please read our [Contributing Guidelines](.github/CONTRIB
 <p align="center">
   <strong>Made with ❤️ <a href="https://secrash.com">Secrash</a> © 2025</strong><br>
 </p>
+
+### Development checks
+
+Use Python 3.11 and install the pinned dependencies with `python -m pip install -r requirements.lock`.
+Run the device-independent navigation tests with `python -m unittest test_fsr_layout`.
+GitHub Actions runs these tests and checks application Python syntax on pushes and pull requests.
+Other integration tests may require connected devices and additional tools.
+
+Initialize optional tool repositories with `git submodule update --init --recursive`.
+
+After changing `requirements.txt`, regenerate the lock file with
+`uv pip compile requirements.txt --python-version 3.11 --output-file requirements.lock --no-header`.
+Docker installs dependencies from this lock file. Local environment files, runtime configuration,
+databases, temporary uploads and private key files are excluded from the Docker build context.
