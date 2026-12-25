@@ -5,10 +5,16 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import requests
 import wget
 from flask import jsonify, render_template, request
+
+try:
+    from importlib import metadata as _importlib_metadata
+except Exception:  # pragma: no cover - very old Python
+    _importlib_metadata = None
 
 from fsr import state
 from fsr.state import app, log_to_fsr_logs
@@ -41,29 +47,127 @@ def api_active_device():
     return jsonify({'success': True, 'device_id': state.selected_device_id})
 
 
+# ------------------------------------------------------------------ TTL cache
+
+class _TTLCache:
+    """Tiny thread-safe TTL cache with single-flight fill for slow probes."""
+
+    def __init__(self, ttl=30.0):
+        self.ttl = float(ttl)
+        self._data = {}
+        self._lock = threading.Lock()
+        self._fill_locks = {}
+
+    def get(self, key, fill, ttl=None, force=False):
+        now = time.time()
+        life = self.ttl if ttl is None else float(ttl)
+        with self._lock:
+            entry = self._data.get(key)
+            if not force and entry and entry["expires"] > now:
+                return entry["value"]
+            fill_lock = self._fill_locks.setdefault(key, threading.Lock())
+        with fill_lock:
+            with self._lock:
+                entry = self._data.get(key)
+                if not force and entry and entry["expires"] > time.time():
+                    return entry["value"]
+            value = fill()
+            with self._lock:
+                self._data[key] = {"value": value, "expires": time.time() + life}
+            return value
+
+    def peek(self, key):
+        with self._lock:
+            entry = self._data.get(key)
+            return entry["value"] if entry else None
+
+    def invalidate(self, prefix=""):
+        with self._lock:
+            if not prefix:
+                self._data.clear()
+            else:
+                for key in [k for k in self._data if k.startswith(prefix)]:
+                    self._data.pop(key, None)
+
+
+_RELEASES_CACHE = _TTLCache(ttl=3600)
+_LOCAL_CACHE = _TTLCache(ttl=300)
+_STATUS_CACHE = _TTLCache(ttl=10)
+_DEVICES_CACHE = _TTLCache(ttl=5)
+_STATUS_LOCK = threading.Lock()
+
+
+def _invalidate_frida_caches(prefixes=("status", "devices")):
+    for prefix in prefixes:
+        if prefix == "status":
+            _STATUS_CACHE.invalidate()
+        elif prefix == "devices":
+            _DEVICES_CACHE.invalidate()
+        elif prefix == "local":
+            _LOCAL_CACHE.invalidate()
+        elif prefix == "releases":
+            _RELEASES_CACHE.invalidate()
+
+
+def _read_version(dist_name, module_name=None):
+    """Version lookup without spawning a python subprocess (importlib.metadata)."""
+    if _importlib_metadata is not None:
+        try:
+            return _importlib_metadata.version(dist_name)
+        except Exception:
+            pass
+    if module_name:
+        try:
+            mod = __import__(module_name)
+            return getattr(mod, "__version__", None) or "Unknown"
+        except Exception:
+            pass
+    return ""
+
+
+def _frida_bin_version():
+    """Client CLI version from installed package metadata; subprocess is last resort."""
+    ver = _read_version("frida", "frida") or _read_version("frida-tools", None)
+    if ver:
+        return ver
+    try:
+        r = subprocess.run(["frida", "--version"], capture_output=True, text=True, timeout=5)
+        if r.returncode == 0 and r.stdout.strip():
+            return r.stdout.strip()
+    except Exception:
+        pass
+    return "Unknown"
+
+
 @app.route('/frida-server-manager')
 def frida_server_manager_page():
-    """Render the Frida Server Manager page."""
+    """Render the Frida Server Manager page (device probe is cached, not blocking)."""
     try:
-        devices = there_is_adb_and_devices()
+        devices = _devices_snapshot()
         return render_template('frida_server_manager.html', devices=devices.get('available_devices', []))
     except Exception as e:
         return render_template('frida_server_manager.html', devices=[], error=str(e))
+
+def _devices_snapshot(force=False):
+    return _DEVICES_CACHE.get("adb", there_is_adb_and_devices, ttl=5, force=force)
+
 
 @app.route('/api/adb/devices')
 def api_adb_devices():
     """Return connected devices with Android architecture info where applicable."""
     try:
-        info = there_is_adb_and_devices()
+        info = _devices_snapshot()
         devices = []
         for dev in info.get('available_devices', []):
             dev_copy = dict(dev)
             if 'device_id' in dev_copy:
-                try:
-                    arch = run_adb_command(["adb", "-s", dev_copy['device_id'], "shell", "getprop", "ro.product.cpu.abi"]) or ''
-                    dev_copy['architecture'] = arch.strip()
-                except Exception:
-                    dev_copy['architecture'] = 'unknown'
+                arch = (dev_copy.pop('abi', '') or '').strip()
+                if not arch:
+                    try:
+                        arch = (run_adb_command(["adb", "-s", dev_copy['device_id'], "shell", "getprop", "ro.product.cpu.abi"]) or '').strip()
+                    except Exception:
+                        arch = 'unknown'
+                dev_copy['architecture'] = arch or 'unknown'
             devices.append(dev_copy)
         return jsonify({
             'success': True,
@@ -73,64 +177,63 @@ def api_adb_devices():
     except Exception as e:
         return jsonify({'success': False, 'error': str(e)}), 500
 
-@app.route('/api/frida/releases')
-def api_frida_releases():
-    """Fetch Frida releases from GitHub and return a list of tag names."""
+def _fetch_frida_releases():
+    releases_url = 'https://api.github.com/repos/frida/frida/releases'
+    tags = []
     try:
-        releases_url = 'https://api.github.com/repos/frida/frida/releases'
-        resp = requests.get(releases_url, timeout=30)
-        tags = []
+        resp = requests.get(releases_url, timeout=10)
         if resp.status_code == 200:
             data = resp.json()
             tags = [r.get('tag_name') for r in data if r.get('tag_name')]
-        else:
+    except Exception:
+        tags = []
+    if not tags:
+        try:
             tags_url = 'https://api.github.com/repos/frida/frida/tags'
-            r2 = requests.get(tags_url, timeout=30)
+            r2 = requests.get(tags_url, timeout=10)
             if r2.status_code == 200:
                 data = r2.json()
                 tags = [t.get('name') for t in data if t.get('name')]
-        tags = [t.replace('refs/tags/', '') for t in tags]
-        return jsonify({'success': True, 'releases': tags[:50]})
+        except Exception:
+            tags = []
+    if not tags:
+        raise RuntimeError("GitHub releases/tags unavailable")
+    tags = [t.replace('refs/tags/', '') for t in tags]
+    return tags[:50]
+
+
+@app.route('/api/frida/releases')
+def api_frida_releases():
+    """Fetch Frida releases from GitHub and return a list of tag names (cached 1h)."""
+    try:
+        force = request.args.get('refresh') in ('1', 'true', 'yes')
+        try:
+            tags = _RELEASES_CACHE.get("tags", _fetch_frida_releases, ttl=3600, force=force)
+        except Exception:
+            stale = _RELEASES_CACHE.peek("tags")
+            if stale:
+                return jsonify({'success': True, 'releases': stale, 'cached': True, 'stale': True})
+            raise
+        return jsonify({'success': True, 'releases': tags, 'cached': not force})
     except Exception as e:
         return jsonify({'success': False, 'error': str(e)}), 500
 
+
 @app.route('/api/frida/local')
 def api_frida_local():
-    """Return local Frida client and tools versions inside the environment."""
+    """Return local Frida client and tools versions inside the environment (cached 5m)."""
     try:
-        client_version = 'Unknown'
-        tools_version = 'Unknown'
-        py_core_version = 'Unknown'
+        force = request.args.get('refresh') in ('1', 'true', 'yes')
 
-        try:
-            r = subprocess.run(['frida', '--version'], capture_output=True, text=True, timeout=30)
-            if r.returncode == 0:
-                client_version = r.stdout.strip()
-        except Exception:
-            pass
+        def _fill():
+            return {
+                'client_version': _frida_bin_version(),
+                'frida_tools_version': _read_version('frida-tools') or 'Unknown',
+                'frida_py_version': _read_version('frida', 'frida') or 'Unknown',
+            }
 
-        try:
-            r = subprocess.run([sys.executable, '-c', 'import pkgutil, pkg_resources;import sys;print(pkg_resources.get_distribution("frida-tools").version) if pkgutil.find_loader("pkg_resources") else sys.stdout.write("")'],
-                               capture_output=True, text=True, timeout=30)
-            if r.returncode == 0 and r.stdout.strip():
-                tools_version = r.stdout.strip()
-        except Exception:
-            pass
-
-        try:
-            r = subprocess.run([sys.executable, '-c', 'import frida,sys;sys.stdout.write(frida.__version__)'],
-                               capture_output=True, text=True, timeout=30)
-            if r.returncode == 0 and r.stdout.strip():
-                py_core_version = r.stdout.strip()
-        except Exception:
-            pass
-
-        return jsonify({
-            'success': True,
-            'client_version': client_version,
-            'frida_tools_version': tools_version,
-            'frida_py_version': py_core_version,
-        })
+        info = _LOCAL_CACHE.get("versions", _fill, ttl=300, force=force)
+        return jsonify({'success': True, **info})
     except Exception as e:
         return jsonify({'success': False, 'error': str(e)}), 500
 
@@ -155,6 +258,7 @@ def api_set_frida_client_version():
 
         r3 = subprocess.run(['frida', '--version'], capture_output=True, text=True, timeout=60)
         ver = r3.stdout.strip() if r3.returncode == 0 else 'Unknown'
+        _invalidate_frida_caches(("local",))
         return jsonify({'success': True, 'client_version': ver})
     except Exception as e:
         return jsonify({'success': False, 'error': str(e)}), 500
@@ -163,6 +267,7 @@ def api_set_frida_client_version():
 def start_frida_server_version():
     """Start Frida server on a device using a specific version tag."""
     try:
+        _invalidate_frida_caches(("status", "devices"))
         data = request.get_json(force=True)
         device_id = data.get('device_id')
         version = data.get('version')
@@ -222,46 +327,95 @@ def start_frida_server_version():
 
         time.sleep(3)
         running = is_frida_server_running(device_id)
+        _invalidate_frida_caches(("status", "devices"))
         return jsonify({'success': True, 'running': running, 'device_id': device_id, 'version': version})
     except Exception as e:
         log_to_fsr_logs(f"[FSM] Error starting frida-server with version: {e}")
         return jsonify({'success': False, 'error': str(e)}), 500
 
+def _probe_frida_device(device_id):
+    """One adb round trip per device: list frida-server files + process user/PID.
+
+    Replaces two separate probes (``ls /data/local/tmp/`` and ``ps -A``) and
+    skips the legacy port-scan fallbacks, which were the main source of slow
+    ``/frida-server-status`` responses.
+    """
+    timeout = 15 if "emulator" in device_id else 5
+    installed_name = None
+    running = False
+    try:
+        r = subprocess.run(
+            ["adb", "-s", device_id, "shell",
+             "ls /data/local/tmp/; echo __FSR_PS__; ps -A"],
+            capture_output=True, text=True, timeout=timeout,
+        )
+        out = r.stdout or ""
+        if r.returncode == 0:
+            ls_part, _, ps_part = out.partition("__FSR_PS__")
+            for line in ls_part.splitlines():
+                if "frida-server" in line:
+                    installed_name = line.strip()
+                    break
+            for line in ps_part.splitlines():
+                parts = line.split()
+                if len(parts) >= 2 and parts[-1].endswith("frida-server") and parts[1].isdigit():
+                    user = parts[0]
+                    running = user in ("root", "shell")
+                    log_to_fsr_logs(f"[DEBUG] Frida server PID {parts[1]} user {user} on {device_id}")
+                    break
+            return installed_name, running
+    except Exception as exc:
+        log_to_fsr_logs(f"[DEBUG] Frida probe failed on {device_id}: {exc}")
+    # one lightweight fallback only when the combined probe failed outright
+    try:
+        res = run_adb_command(["adb", "-s", device_id, "shell", "ls", "/data/local/tmp/"], timeout=timeout)
+        for line in (res or "").splitlines():
+            if "frida-server" in line:
+                installed_name = line.strip()
+                break
+    except Exception:
+        pass
+    return installed_name, running
+
+
+def _frida_status_for(device_id, device):
+    installed_status, running_status = _probe_frida_device(device_id)
+    return {
+        "installed": bool(installed_status),
+        "frida_server_name": installed_status if installed_status else None,
+        "running": running_status,
+        "device_info": device,
+    }
+
+
+def _collect_frida_status():
+    adb_check = _devices_snapshot()
+    if not adb_check["is_true"]:
+        return None
+    status_info = {}
+    for device in adb_check["available_devices"]:
+        if "device_id" in device:  # Android device
+            did = device["device_id"]
+            status_info[did] = _frida_status_for(did, device)
+        elif "UDID" in device:  # iOS device
+            status_info[device["UDID"]] = {
+                "installed": True,
+                "frida_server_name": None,
+                "running": True,
+                "device_info": device,
+            }
+    return status_info
+
+
 @app.route('/frida-server-status')
 def frida_server_status():
-    """Get Frida server status for all connected devices"""
+    """Get Frida server status for all connected devices (cached brief TTL)."""
     try:
-        adb_check = there_is_adb_and_devices()
-        if not adb_check["is_true"]:
+        force = request.args.get('refresh') in ('1', 'true', 'yes')
+        with _STATUS_LOCK:
+            status_info = _STATUS_CACHE.get("status", _collect_frida_status, ttl=10, force=force)
+        if status_info is None:
             return jsonify({"error": "No devices connected"}), 400
-        
-        status_info = {}
-        for device in adb_check["available_devices"]:
-            if "device_id" in device:  # Android device
-                device_id = device["device_id"]
-                log_to_fsr_logs(f"[DEBUG] Checking status for Android device: {device_id}")
-                installed_status = frida_server_installed(device_id)
-                running_status = is_frida_server_running(device_id)
-                
-                status_info[device_id] = {
-                    "installed": bool(installed_status),  
-                    "frida_server_name": installed_status if installed_status else None,
-                    "running": running_status,
-                    "device_info": device
-                }
-                
-                log_to_fsr_logs(f"[DEBUG] Device {device_id} status - Installed: {bool(installed_status)}, Running: {running_status}")
-                
-            elif "UDID" in device:  # iOS device
-                log_to_fsr_logs(f"[DEBUG] Checking status for iOS device: {device['UDID']}")
-                status_info[device["UDID"]] = {
-                    "installed": True,
-                    "frida_server_name": None,
-                    "running": True,
-                    "device_info": device
-                }
-        
-        log_to_fsr_logs(f"[DEBUG] Final status info: {status_info}")
         return jsonify(status_info)
     except Exception as e:
         log_to_fsr_logs(f"[ERROR] Exception in frida_server_status: {str(e)}")
@@ -269,19 +423,25 @@ def frida_server_status():
 
 @app.route('/force-refresh-status', methods=['POST'])
 def force_refresh_status():
-    """Force refresh Frida server status"""
+    """Force refresh Frida server status (bypasses all caches)."""
     try:
         log_to_fsr_logs(f"[DEBUG] Force refresh status requested")
-        return frida_server_status()
+        _invalidate_frida_caches(("status", "devices"))
+        with _STATUS_LOCK:
+            status_info = _STATUS_CACHE.get(
+                "status", lambda: _collect_frida_status(), ttl=10, force=True)
+        if status_info is None:
+            return jsonify({"error": "No devices connected"}), 400
+        return jsonify(status_info)
     except Exception as e:
         log_to_fsr_logs(f"[ERROR] Exception in force_refresh_status: {str(e)}")
         return jsonify({"error": str(e)}), 500
 
 @app.route('/check-device-status')
 def check_device_status():
-    """Check USB/device connection status for dynamic scanning"""
+    """Check USB/device connection status for dynamic scanning (cached)."""
     try:
-        adb_check = there_is_adb_and_devices()
+        adb_check = _devices_snapshot()
         devices_info = []
         
         if adb_check["is_true"] and adb_check["available_devices"]:
@@ -320,71 +480,45 @@ def check_device_status():
             "message": f"Error checking device status: {str(e)}"
         }), 500
 
+def _collect_device_list():
+    all_devices = []
+    info = _devices_snapshot()
+    for dev in info.get("available_devices", []):
+        if "device_id" in dev:
+            did = dev["device_id"]
+            model_val = dev.get("model") or "Unknown"
+            all_devices.append({
+                "device_id": did,
+                "identifier": did,
+                "type": "Android",
+                "model": model_val,
+                "serial_number": dev.get("serial_number") or did,
+                "android_version": dev.get("versi_andro") or "N/A",
+                "abi": dev.get("abi") or "",
+                "display_name": f"{model_val} ({did})",
+            })
+    for ios_device in get_ios_devices():
+        display_name = ios_device.get("device_name", ios_device.get("model", "iOS Device"))
+        if ios_device.get("ios_version"):
+            display_name += f" (iOS {ios_device['ios_version']})"
+        all_devices.append({
+            "udid": ios_device.get("UDID", ""),
+            "identifier": ios_device.get("UDID", ""),
+            "type": "iOS",
+            "model": ios_device.get("model", "Unknown"),
+            "device_name": ios_device.get("device_name", "Unknown"),
+            "ios_version": ios_device.get("ios_version", "N/A"),
+            "display_name": f"{display_name} ({ios_device.get('UDID', '')[:8]}...)"
+        })
+    return all_devices
+
+
 @app.route('/api/devices/list')
 def api_devices_list():
-    """Get list of all connected devices (Android and iOS)"""
+    """Get list of all connected devices (Android and iOS), cached briefly."""
     try:
-        all_devices = []
-        
-        try:
-            result = run_adb_command(["adb", "devices", "-l"], timeout=5)
-            if result and not result.strip().startswith("Error:"):
-                lines = result.strip().split('\n') if result else []
-                connected_devices = lines[1:] if len(lines) > 1 else []
-                
-                for line in connected_devices:
-                    if line.strip():
-                        parts = line.split()
-                        if len(parts) >= 2:
-                            device_id = parts[0].strip()
-                            state = parts[1].strip()
-                            if state == "device":
-                                try:
-                                    model = run_adb_command(["adb", "-s", device_id, "shell", "getprop", "ro.product.model"], timeout=3)
-                                    serial_number = run_adb_command(["adb", "-s", device_id, "shell", "getprop", "ro.serialno"], timeout=3)
-                                    android_version = run_adb_command(["adb", "-s", device_id, "shell", "getprop", "ro.build.version.release"], timeout=3)
-                                    
-                                    model_val = model.strip() if model and not model.strip().startswith("Error:") else "Unknown"
-                                    serial_val = serial_number.strip() if serial_number and not serial_number.strip().startswith("Error:") else device_id
-                                    versi_val = android_version.strip() if android_version and not android_version.strip().startswith("Error:") else "N/A"
-                                    
-                                    all_devices.append({
-                                        "device_id": device_id,
-                                        "identifier": device_id,
-                                        "type": "Android",
-                                        "model": model_val,
-                                        "serial_number": serial_val,
-                                        "android_version": versi_val,
-                                        "display_name": f"{model_val} ({device_id})"
-                                    })
-                                except Exception:
-                                    all_devices.append({
-                                        "device_id": device_id,
-                                        "identifier": device_id,
-                                        "type": "Android",
-                                        "model": "Unknown",
-                                        "serial_number": device_id,
-                                        "android_version": "N/A",
-                                        "display_name": f"Android Device ({device_id})"
-                                    })
-        except Exception:
-            pass
-        
-        ios_devices = get_ios_devices()
-        for ios_device in ios_devices:
-            display_name = ios_device.get("device_name", ios_device.get("model", "iOS Device"))
-            if ios_device.get("ios_version"):
-                display_name += f" (iOS {ios_device['ios_version']})"
-            all_devices.append({
-                "udid": ios_device.get("UDID", ""),
-                "identifier": ios_device.get("UDID", ""),
-                "type": "iOS",
-                "model": ios_device.get("model", "Unknown"),
-                "device_name": ios_device.get("device_name", "Unknown"),
-                "ios_version": ios_device.get("ios_version", "N/A"),
-                "display_name": f"{display_name} ({ios_device.get('UDID', '')[:8]}...)"
-            })
-        
+        force = request.args.get('refresh') in ('1', 'true', 'yes')
+        all_devices = _DEVICES_CACHE.get("list", _collect_device_list, ttl=5, force=force)
         return jsonify({
             "success": True,
             "devices": all_devices,
@@ -402,6 +536,7 @@ def api_devices_list():
 def start_frida_server():
     """Start Frida server on connected devices"""
     try:
+        _invalidate_frida_caches(("status", "devices"))
         data = request.get_json()
         device_id = data.get('device_id')
         force_download = data.get('force_download', False)
@@ -576,6 +711,7 @@ def start_frida_server():
             else:
                 log_to_fsr_logs(f"[DEBUG] Frida server already running")
             
+            _invalidate_frida_caches(("status", "devices"))
             return jsonify({
                 "success": True,
                 "message": f"Frida server started successfully on {target_device.get('model', 'Android device')}",
@@ -600,6 +736,7 @@ def start_frida_server():
 def stop_frida_server():
     """Stop Frida server on connected devices"""
     try:
+        _invalidate_frida_caches(("status", "devices"))
         data = request.get_json()
         device_id = data.get('device_id')
         
@@ -646,6 +783,7 @@ def stop_frida_server():
                 }), 500
             else:
                 log_to_fsr_logs(f"[DEBUG] Frida server stopped successfully")
+                _invalidate_frida_caches(("status", "devices"))
                 return jsonify({
                     "success": True,
                     "message": "Frida server stopped successfully",
@@ -664,6 +802,7 @@ def stop_frida_server():
 def restart_frida_server():
     """Restart Frida server with force download"""
     try:
+        _invalidate_frida_caches(("status", "devices"))
         data = request.get_json()
         device_id = data.get('device_id')
         
@@ -814,6 +953,7 @@ def start_frida_server_with_force_download(device_id):
             else:
                 log_to_fsr_logs(f"[WARNING] Frida server may not have started properly")
             
+            _invalidate_frida_caches(("status", "devices"))
             return jsonify({
                 "success": True,
                 "message": f"Frida server restarted with version {target_version or 'latest'}",

@@ -84,11 +84,13 @@ function loadDevices() {
     });
 }
 
-function loadReleases() {
+let releasesLoaded = false;
+
+function loadReleases(force) {
   const releaseSelect = document.getElementById('releaseSelect');
   releaseSelect.innerHTML = '<option disabled selected>Loading releases...</option>';
 
-  fetch('/api/frida/releases')
+  fetch('/api/frida/releases' + (force ? '?refresh=1' : ''))
     .then(r => r.json())
     .then(data => {
       if (!data.success) throw new Error(data.error || 'Failed to load releases');
@@ -98,6 +100,7 @@ function loadReleases() {
         return;
       }
       releaseSelect.innerHTML = '';
+      releasesLoaded = true;
 
       releases.forEach(tag => {
         const opt = document.createElement('option');
@@ -152,10 +155,10 @@ function startWithVersion() {
   });
 }
 
-function loadLocalFrida() {
+function loadLocalFrida(force) {
   const box = document.getElementById('localFridaInfo');
   box.innerHTML = 'Loading local Frida info...';
-  fetch('/api/frida/local')
+  fetch('/api/frida/local' + (force ? '?refresh=1' : ''))
     .then(r => r.json())
     .then(data => {
       if (!data.success) throw new Error(data.error || 'Failed to load local info');
@@ -217,8 +220,15 @@ function updateReleaseLabelsForArch(arch) {
 }
 
 document.addEventListener('DOMContentLoaded', function() {
-  document.getElementById('refreshDevicesBtn').addEventListener('click', loadDevices);
-  document.getElementById('refreshReleasesBtn').addEventListener('click', loadReleases);
+  document.getElementById('refreshDevicesBtn').addEventListener('click', () => loadDevices());
+  // Releases hit GitHub on a cache miss; fetch them only when the user opens the picker or asks to refresh.
+  document.getElementById('refreshReleasesBtn').addEventListener('click', () => loadReleases(true));
+  const releaseSel = document.getElementById('releaseSelect');
+  const lazyReleases = () => { if (!releasesLoaded) loadReleases(false); };
+  releaseSel.addEventListener('focus', lazyReleases);
+  releaseSel.addEventListener('mousedown', lazyReleases);
+  const localBtn = document.getElementById('localFridaBtn');
+  if (localBtn) localBtn.addEventListener('click', () => loadLocalFrida(true));
   document.getElementById('startWithVersionBtn').addEventListener('click', startWithVersion);
   document.getElementById('setDockerVersionBtn').addEventListener('click', setDockerClientVersion);
 
@@ -228,8 +238,7 @@ document.addEventListener('DOMContentLoaded', function() {
     updateReleaseLabelsForArch(arch);
   });
 
+  // Page load only probes devices (cached); local version info is loaded on demand.
   loadDevices();
-  loadReleases();
-  loadLocalFrida();
 });
 

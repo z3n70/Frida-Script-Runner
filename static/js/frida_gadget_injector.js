@@ -81,7 +81,18 @@ document.addEventListener('DOMContentLoaded', function() {
   } catch (e) {
     // socket.io may not be available in some contexts
   }
-  loadFridaReleasesInto('fridaVersionSelect');
+  // GitHub releases are slow; load them lazily when the version picker is opened.
+  const versionSel = document.getElementById('fridaVersionSelect');
+  if (versionSel) {
+    let releasesLoaded = false;
+    const lazyReleases = () => {
+      if (releasesLoaded) return;
+      releasesLoaded = true;
+      loadFridaReleasesInto('fridaVersionSelect');
+    };
+    versionSel.addEventListener('focus', lazyReleases);
+    versionSel.addEventListener('mousedown', lazyReleases);
+  }
   loadRepoScripts();
 
   const form = document.getElementById('gadgetForm');

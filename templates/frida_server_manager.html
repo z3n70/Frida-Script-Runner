@@ -21,11 +21,14 @@
           </div>
         </div>
         <div class="card-body">
-          <div class="mb-3 p-2 border rounded">
-            <h3 class="h6 mb-2"><i class="bi bi-cpu"></i> Local Frida Client</h3>
-            <div id="localFridaInfo" class="small text-muted">
-              Loading local Frida info...
+          <div class="mb-3 p-2 border rounded d-flex justify-content-between align-items-start gap-2">
+            <div>
+              <h3 class="h6 mb-1"><i class="bi bi-cpu"></i> Local Frida Client</h3>
+              <div id="localFridaInfo" class="small text-muted">
+                Klik Info untuk memuat versi Frida lokal.
+              </div>
             </div>
+            <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2" id="localFridaBtn">Info</button>
           </div>
           <div id="devicesContainer">
             <div class="text-muted">Loading device info...</div>
@@ -44,7 +47,7 @@
           <div class="mb-3">
             <label class="form-label" for="releaseSelect">Choose Frida Version</label>
             <select id="releaseSelect" class="form-select">
-              <option disabled selected>Loading releases...</option>
+              <option disabled selected>Klik untuk memuat daftar rilis...</option>
             </select>
             <small class="text-muted">Source: https://github.com/frida/frida/releases</small>
           </div>

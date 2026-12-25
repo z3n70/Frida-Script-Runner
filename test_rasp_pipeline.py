@@ -141,6 +141,46 @@ class GateVerdictTests(unittest.TestCase):
         self.assertTrue(bp["summary"])
 
 
+class BypassBuildTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self._old_rasp_dir = R.RASP_DIR
+        R.RASP_DIR = self.tmp
+        os.makedirs(os.path.join(self.tmp, "bld123456"), exist_ok=True)
+        with open(os.path.join(self.tmp, "bld123456", "analysis.json"), "w") as f:
+            f.write("{}")
+        self.analysis = {
+            "id": "bld123456",
+            "target": "com.test",
+            "layers": ["Root / Tamper", "Emulator", "Debugger"],
+            "findings": {},
+        }
+
+    def tearDown(self):
+        import shutil
+        R.RASP_DIR = self._old_rasp_dir
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_recommended_scripts_are_canonical_only(self):
+        rec = R._recommended_scripts(self.analysis["layers"])
+        self.assertEqual(rec, {layer: ["rasp-bypass.js"] for layer in self.analysis["layers"]})
+        self.assertEqual(R._pick_scripts(self.analysis), ["rasp-bypass.js"])
+
+    def test_bundle_defers_scripts_into_queue(self):
+        built = R._build_bypass(self.analysis, ["rasp-bypass.js", "anti-emulator.js", "root_bypass.js"])
+        self.assertTrue(built["success"], built)
+        code = open(built["bundle_path"], encoding="utf-8").read()
+        self.assertIn("var _queue = [];", code)
+        self.assertEqual(code.count("_queue.push("), 3)
+        self.assertIn("setImmediate(_drain);", code)
+        self.assertIn("setTimeout(_drain, 120);", code)
+        self.assertNotIn("if (_queue.length) setTimeout(_drain, 120);", code)
+        # legacy scripts must not run synchronously at script load time
+        self.assertNotIn("\n  load(\"root_bypass.js\"", code)
+        ok, err = R._validate_js_syntax(code, "bundle")
+        self.assertTrue(ok, err)
+
+
 class JsValidationTests(unittest.TestCase):
     def test_valid_js(self):
         ok, err = R._validate_js_syntax("function a(){ return 1; }")

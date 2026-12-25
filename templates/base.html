@@ -41,7 +41,7 @@
     <link rel="stylesheet" href="{{ url_for('static', filename='css/responsive.css', v=css_version) }}">
 </head>
 
-<body>
+<body{% block body_attrs %}{% endblock %}>
 
     <a class="obs-skip" href="#workspace">Skip to content</a>
     <nav aria-label="Main navigation" class="navbar navbar-expand-lg obs-nav">

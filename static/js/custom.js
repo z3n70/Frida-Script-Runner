@@ -847,7 +847,7 @@ document.addEventListener("DOMContentLoaded", function () {
       });
   }
 
-  setInterval(refreshFridaStatus, 10000);
+  setInterval(() => { if (!document.hidden) refreshFridaStatus(); }, 30000);
   
   window.manualRefreshStatus = function() {
     console.log('Manual status refresh triggered');
@@ -912,7 +912,7 @@ document.addEventListener("DOMContentLoaded", function () {
 });
 
 let deviceRefreshInterval = null;
-const DEVICE_REFRESH_INTERVAL = 2000;
+const DEVICE_REFRESH_INTERVAL = 10000;
 
 function loadConnectedDevices(silent = false) {
   const devicesContainer = document.getElementById('devicesContainer');

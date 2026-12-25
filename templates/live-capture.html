@@ -1,0 +1,110 @@
+{% extends "base.html" %}
+
+{% block title %}
+    <title>Frida Script Runner | Live Capture / MITM</title>
+{% endblock %}
+
+{% block page_styles %}
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/pentest.css', v=css_version) }}">
+{% endblock %}
+
+{% block body_attrs %} data-shell-poll="off"{% endblock %}
+
+{% block body %}
+<div class="container1 obs-ai-page pt-page lc-page">
+  <div class="d-flex justify-content-between align-items-start flex-wrap gap-2 mb-3">
+    <div>
+      <h2 class="h5 fw-semibold mb-0"><i class="bi bi-broadcast text-primary me-2"></i>Live Capture / MITM</h2>
+      <small class="text-muted">Mulai capture traffic langsung dari analisis RASP yang gate-nya sudah lulus: bypass Frida tetap hidup, recording proxy merekam semua request ke task Mobile Pentest.</small>
+    </div>
+    <div class="d-flex gap-2 flex-wrap align-items-center">
+      <span class="badge pt-pill" id="lcProxyPill" title="Recording proxy"><i class="bi bi-broadcast me-1"></i>Proxy: ...</span>
+      <span class="badge pt-pill" id="lcBypassPill" title="Bypass Frida session"><i class="bi bi-shield-check me-1"></i>Bypass: ...</span>
+      <button type="button" class="btn btn-sm btn-outline-secondary" id="lcRefreshBtn"><i class="bi bi-arrow-clockwise me-1"></i>Refresh</button>
+    </div>
+  </div>
+
+  <div id="lcFeedback" class="alert alert-danger py-2 px-3 mb-3 small d-none"></div>
+
+  <div class="row g-3">
+    <div class="col-lg-5">
+      <div class="card mb-3">
+        <div class="card-header d-flex justify-content-between align-items-center">
+          <h3 class="h6 mb-0"><i class="bi bi-shield-exclamation me-1"></i>Analisis RASP siap capture</h3>
+          <span class="small text-muted" id="lcAnalysisCount">0</span>
+        </div>
+        <div class="card-body p-2">
+          <div id="lcAnalysisList" class="d-flex flex-column gap-2">
+            <div class="text-muted small p-2">Memuat analisis...</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header d-flex justify-content-between align-items-center">
+          <h3 class="h6 mb-0"><i class="bi bi-play-circle me-1"></i>Mulai capture</h3>
+          <span class="small text-muted" id="lcSelected">-</span>
+        </div>
+        <div class="card-body d-flex flex-column gap-2">
+          <label class="form-label small mb-0" for="lcAnalysisSelect">Analisis (gate harus lulus)</label>
+          <select id="lcAnalysisSelect" class="form-select form-select-sm"></select>
+          <label class="form-label small mb-0" for="lcScopeInput">Scope host (opsional, satu per baris / koma)</label>
+          <textarea id="lcScopeInput" class="form-control form-control-sm" rows="2" placeholder="api.example.com, *.example.com"></textarea>
+          <div class="d-flex flex-wrap gap-2 align-items-center">
+            <button type="button" class="btn btn-sm btn-success" id="lcStartBtn" disabled>
+              <i class="bi bi-broadcast me-1"></i>Start Live Capture / MITM
+            </button>
+            <button type="button" class="btn btn-sm btn-outline-danger d-none" id="lcStopBtn">
+              <i class="bi bi-stop-fill me-1"></i>Stop Live Capture
+            </button>
+            <a class="btn btn-sm btn-outline-secondary d-none" id="lcOpenTaskBtn" href="#">
+              <i class="bi bi-box-arrow-up-right me-1"></i>Buka Mobile Pentest
+            </a>
+          </div>
+          <div class="small text-muted" id="lcStartHint">Pilih analisis dengan gate lulus. Jika belum ada, jalankan RASP Bypass sampai gate lulus terlebih dahulu.</div>
+          <div class="small" id="lcGateReason"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="col-lg-7">
+      <div class="card mb-3">
+        <div class="card-header d-flex justify-content-between align-items-center">
+          <h3 class="h6 mb-0"><i class="bi bi-activity me-1"></i>Status capture aktif</h3>
+          <span class="badge bg-secondary" id="lcCaptureBadge">idle</span>
+        </div>
+        <div class="card-body">
+          <div class="pt-hint mb-2" id="lcCaptureInfo">Belum ada sesi capture live.</div>
+          <div class="d-flex flex-wrap gap-2 small" id="lcCaptureChips"></div>
+        </div>
+      </div>
+
+      <div class="card mb-3">
+        <div class="card-header d-flex justify-content-between align-items-center">
+          <h3 class="h6 mb-0"><i class="bi bi-clock-history me-1"></i>Task dengan capture</h3>
+          <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2" id="lcTaskRefresh" title="Reload daftar task"><i class="bi bi-arrow-clockwise"></i></button>
+        </div>
+        <div class="card-body p-2">
+          <div id="lcTaskList" class="d-flex flex-column gap-1">
+            <span class="text-muted small">Belum ada task capture.</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header d-flex justify-content-between align-items-center">
+          <h3 class="h6 mb-0"><i class="bi bi-broadcast me-1"></i>Traffic terekam</h3>
+          <span class="small text-muted" id="lcTrafficSummary">-</span>
+        </div>
+        <div class="card-body p-0">
+          <div id="lcTrafficList" class="pt-list pt-scroll" style="max-height: 320px;">
+            <div class="text-muted small p-3">Belum ada traffic.</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="{{ url_for('static', filename='js/live_capture.js', v=css_version) }}"></script>
+{% endblock %}

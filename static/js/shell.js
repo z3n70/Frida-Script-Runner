@@ -37,10 +37,11 @@
     });
   }
 
-  function pollGlobalStatus() {
+  function pollGlobalStatus(force) {
     if (!deviceSelect || !fridaText) return;
+    const q = force ? '?refresh=1' : '';
 
-    fetch('/api/devices/list')
+    fetch('/api/devices/list' + q)
       .then((res) => (res.ok ? res.json() : Promise.reject(res.status)))
       .then((data) => {
         const devices = (data && data.success && Array.isArray(data.devices)) ? data.devices : [];
@@ -75,7 +76,7 @@
         deviceSelect.innerHTML = '<option value="">Device check unavailable</option>';
       });
 
-    fetch('/frida-server-status')
+    fetch('/frida-server-status' + q)
       .then((res) => (res.ok ? res.json() : Promise.reject(res.status)))
       .then((data) => {
         if (!data || data.error) {
@@ -108,15 +109,22 @@
       });
   }
 
+  function pollingDisabled() {
+    return document.body && document.body.dataset.shellPoll === 'off';
+  }
+
   function startPolling() {
     if (statusTimer) clearInterval(statusTimer);
+    statusTimer = null;
+    if (pollingDisabled()) return;
     pollGlobalStatus();
-    statusTimer = setInterval(pollGlobalStatus, 10000);
+    // Server-side caches absorb this poll; 30 s keeps the status bar fresh without hammering adb.
+    statusTimer = setInterval(() => { if (!document.hidden) pollGlobalStatus(); }, 30000);
   }
 
   if (refreshBtn) {
     refreshBtn.addEventListener('click', () => {
-      pollGlobalStatus();
+      pollGlobalStatus(true);
       if (typeof window.manualRefreshStatus === 'function') {
         window.manualRefreshStatus();
       }
@@ -127,7 +135,7 @@
     if (document.hidden) {
       if (statusTimer) clearInterval(statusTimer);
       statusTimer = null;
-    } else {
+    } else if (!pollingDisabled()) {
       startPolling();
     }
   });
@@ -292,5 +300,6 @@
     }
   });
 
-  document.addEventListener('DOMContentLoaded', startPolling);
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', startPolling);
+  else startPolling();
 })();

@@ -305,12 +305,12 @@ def _preflight(package_name=None):
 
 
 def _recommended_scripts(layers):
-    """Layer -> concrete script files present in scripts/ (drives the UI auto-pick)."""
+    """Layer -> canonical script only (legacy scripts stay available for manual picks)."""
     recommended = {}
     for layer in layers or []:
         found = _available(LAYER_SCRIPT_MAP.get(layer, []))
         if found:
-            recommended[layer] = found
+            recommended[layer] = [found[0]]
     return recommended
 
 
@@ -731,20 +731,33 @@ def _build_bypass(analysis, selected_scripts):
         "  function load(name, fn) {",
         "    try { fn(); } catch (e) { console.log('[RASP-BUNDLE] ' + name + ' failed: ' + (e && e.message ? e.message : e)); }",
         "  }",
+        "  var _queue = [];",
         "",
     ]
     body = []
     for idx, name in enumerate(chosen):
         with open(paths[name], "r", encoding="utf-8", errors="ignore") as f:
             content = f.read()
-        # scripts that already wrap in Java.perform / use strict must be isolated
+        # Scripts are queued, not called back-to-back: legacy scripts call Java.perform
+        # synchronously at load time, which races the ART runtime during spawn and
+        # crashes frida-agent (SIGSEGV in <pre-initialized>). Drain them one at a time.
         body.append(f"  // ---- {name} ----")
-        body.append(f"  load({json.dumps(name)}, function () {{")
+        body.append(f"  _queue.push([{json.dumps(name)}, function () {{")
         for line in content.splitlines():
             body.append("    " + line)
-        body.append("  });")
+        body.append("  }]);")
         body.append("")
-    footer = ["  console.log('[RASP-BUNDLE] loaded " + str(len(chosen)) + " bypass script(s)');", "})();", ""]
+    footer = [
+        "  function _drain() {",
+        "    var item = _queue.shift();",
+        "    if (!item) { console.log('[RASP-BUNDLE] loaded " + str(len(chosen)) + " bypass script(s)'); return; }",
+        "    load(item[0], item[1]);",
+        "    setTimeout(_drain, 120);",
+        "  }",
+        "  setImmediate(_drain);",
+        "})();",
+        "",
+    ]
 
     bundle = "\n".join(header + body + footer)
     out_name = f"rasp_bundle_{analysis['id']}.js"
@@ -1598,11 +1611,17 @@ def _list_analyses():
                 data = json.load(f)
         except Exception:
             continue
+        gate = data.get("gate") if isinstance(data.get("gate"), dict) else None
+        if not gate:
+            gate = ((data.get("last_run") or {}).get("gate")
+                    if isinstance((data.get("last_run") or {}).get("gate"), dict) else {})
+        session = data.get("capture_session") if isinstance(data.get("capture_session"), dict) else {}
         items.append(
             {
                 "id": data.get("id") or name,
                 "target": data.get("target"),
                 "package": data.get("package"),
+                "device": data.get("device"),
                 "layers": data.get("layers") or [],
                 "weak_layers": data.get("weak_layers") or [],
                 "created_at": data.get("created_at"),
@@ -1612,6 +1631,20 @@ def _list_analyses():
                 "last_run": (data.get("last_run") or {}).get("report"),
                 "pipeline": bool(data.get("pipeline")),
                 "steps": [(s.get("step"), s.get("status")) for s in (data.get("steps") or [])],
+                # gate/capture summary: lets the Live Capture page render from disk only
+                # (no /api/frida/* or /frida-server-status probe needed)
+                "gate": {
+                    key: gate.get(key) for key in (
+                        "passed", "status", "reason", "evidence_level", "hooks", "hits",
+                        "layers_expected", "layers_missing", "analysis_id",
+                    )
+                } if gate else None,
+                "capture": {
+                    "session": bool(session),
+                    "script": session.get("script"),
+                    "task_id": session.get("task_id"),
+                    "stopped_at": session.get("stopped_at"),
+                },
             }
         )
     items.sort(key=lambda i: i.get("created_at") or 0, reverse=True)

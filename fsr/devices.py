@@ -315,68 +315,44 @@ def clean_frida_server_files(device_id):
         log_to_fsr_logs(f"[ERROR] Error cleaning Frida server files: {e}")
 
 def is_frida_server_running(device_id):
+    """Single-pass Frida server detection (1 adb call normally, 1 fallback at most).
+
+    ``ps -A`` already prints the process user as its first column, so the old
+    second ``ps -A`` + ``ps -o user= -p PID`` round trips were redundant.
+    """
     try:
         log_to_fsr_logs(f"[DEBUG] Checking if Frida server is running on device: {device_id}")
-        
         timeout = 15 if "emulator" in device_id else 5
-        
+
         result = run_adb_command(["adb", "-s", device_id, "shell", "ps", "-A"], timeout=timeout)
-        if "frida-server" in result:
-            log_to_fsr_logs(f"[DEBUG] [OK] Frida server found in process list")
-            
-            try:
-                ps_result = run_adb_command(["adb", "-s", device_id, "shell", "ps", "-A"])
-                if ps_result:
-                    lines = ps_result.strip().split('\n')
-                    for line in lines:
-                        if 'frida-server' in line and 'frida-server' in line.split()[-1]: 
-                            parts = line.split()
-                            if len(parts) >= 2:
-                                pid = parts[1]
-                                if pid.isdigit():
-                                    user_result = run_adb_command(["adb", "-s", device_id, "shell", "ps", "-o", "user=", "-p", pid])
-                                    user = user_result.strip()
-                                    log_to_fsr_logs(f"[DEBUG] Frida server PID {pid} running as user: {user}")
-                                    if user == "root":
-                                        log_to_fsr_logs(f"[DEBUG] [OK] Frida server running as root (correct)")
-                                        return True
-                                    elif user == "shell":
-                                        log_to_fsr_logs(f"[WARNING] [WARN] Frida server running as shell (not ideal but functional)")
-                                        return True
-                                    else:
-                                        log_to_fsr_logs(f"[WARNING] [X] Frida server running as {user} (should be root)")
-                                        return False
-                                else:
-                                    log_to_fsr_logs(f"[WARNING] Invalid PID format: {pid}")
-                                    return True  
-            except Exception as e:
-                log_to_fsr_logs(f"[DEBUG] Could not verify user: {e}, assuming running")
-                return True
-        else:
+        if result and not result.strip().startswith("Error:"):
+            for line in result.splitlines():
+                parts = line.split()
+                if len(parts) >= 2 and parts[-1].endswith("frida-server") and parts[1].isdigit():
+                    user = parts[0]
+                    log_to_fsr_logs(f"[DEBUG] Frida server PID {parts[1]} running as user: {user}")
+                    if user == "root":
+                        log_to_fsr_logs(f"[DEBUG] [OK] Frida server running as root (correct)")
+                        return True
+                    if user == "shell":
+                        log_to_fsr_logs(f"[WARNING] [WARN] Frida server running as shell (not ideal but functional)")
+                        return True
+                    log_to_fsr_logs(f"[WARNING] [X] Frida server running as {user} (should be root)")
+                    return False
             log_to_fsr_logs(f"[DEBUG] [X] Frida server not found in process list")
-        
-        port_check_commands = [
-            ["adb", "-s", device_id, "shell", "netstat", "-tunlp"],
-            ["adb", "-s", device_id, "shell", "ss", "-tunlp"],
-            ["adb", "-s", device_id, "shell", "cat", "/proc/net/tcp"],
-            ["adb", "-s", device_id, "shell", "cat", "/proc/net/tcp6"]
-        ]
-        
-        for cmd in port_check_commands:
-            try:
-                result = run_adb_command(cmd, timeout=timeout)
-                if "27042" in result and "frida" in result:
-                    log_to_fsr_logs(f"[DEBUG] [OK] Frida server found listening on port 27042 using {cmd[-1]}")
-                    return True
-            except:
-                continue
-        
-        log_to_fsr_logs(f"[DEBUG] [X] Frida server not listening on port 27042")
-        
-        log_to_fsr_logs(f"[DEBUG] [X] Frida server not detected by process list or port check")
+
+        # one fallback only: some devices hide processes but still expose a listener
+        try:
+            port_out = run_adb_command(["adb", "-s", device_id, "shell", "ss", "-tunlp"], timeout=timeout)
+            if port_out and "27042" in port_out and "frida" in port_out:
+                log_to_fsr_logs(f"[DEBUG] [OK] Frida server found listening on port 27042")
+                return True
+        except Exception:
+            pass
+
         log_to_fsr_logs(f"[DEBUG] [X] Server is NOT running (ignoring frida-ps results)")
         return False
-        
+
     except subprocess.CalledProcessError as e:
         log_to_fsr_logs(f"[ERROR] Error checking Frida server status: {e}")
         return False
@@ -539,32 +515,27 @@ def there_is_adb_and_devices():
                 for device_id in device_ids:
                     device_added = False
                     try:
-                        quick_check = run_adb_command(["adb", "-s", device_id, "shell", "echo", "test"], timeout=5)
-                        if quick_check and not quick_check.strip().startswith("Error:") and "test" in quick_check:
-                            try:
-                                model = run_adb_command(["adb", "-s", device_id, "shell", "getprop", "ro.product.model"], timeout=5)
-                            except:
-                                model = None
-                            
-                            try:
-                                serial_number = run_adb_command(["adb", "-s", device_id, "shell", "getprop", "ro.serialno"], timeout=5)
-                            except:
-                                serial_number = None
-                            
-                            try:
-                                versi_andro = run_adb_command(["adb", "-s", device_id, "shell", "getprop", "ro.build.version.release"], timeout=5)
-                            except:
-                                versi_andro = None
-                            
-                            model_val = model.strip() if model and not model.strip().startswith("Error:") else "Unknown"
-                            serial_val = serial_number.strip() if serial_number and not serial_number.strip().startswith("Error:") else device_id
-                            versi_val = versi_andro.strip() if versi_andro and not versi_andro.strip().startswith("Error:") else "N/A"
-                            
+                        # one adb round trip instead of echo + 3 getprop calls
+                        probe = run_adb_command([
+                            "adb", "-s", device_id, "shell",
+                            "echo test; getprop ro.product.model; getprop ro.serialno; "
+                            "getprop ro.build.version.release; getprop ro.product.cpu.abi",
+                        ], timeout=5)
+                        probe_lines = (probe or "").strip().splitlines()
+                        if probe and not probe.strip().startswith("Error:") and probe_lines and "test" in probe_lines[0]:
+                            def _prop(idx):
+                                return probe_lines[idx].strip() if len(probe_lines) > idx and probe_lines[idx].strip() else None
+
+                            model_val = _prop(1) or "Unknown"
+                            serial_val = _prop(2) or device_id
+                            versi_val = _prop(3) or "N/A"
+                            abi_val = _prop(4) or ""
                             available_devices.append({
-                                "device_id": device_id, 
-                                "model": model_val, 
-                                "serial_number": serial_val, 
-                                "versi_andro": versi_val
+                                "device_id": device_id,
+                                "model": model_val,
+                                "serial_number": serial_val,
+                                "versi_andro": versi_val,
+                                "abi": abi_val,
                             })
                             device_added = True
                         else:
@@ -573,7 +544,8 @@ def there_is_adb_and_devices():
                                 "device_id": device_id, 
                                 "model": "Unknown", 
                                 "serial_number": device_id, 
-                                "versi_andro": "N/A"
+                                "versi_andro": "N/A",
+                                "abi": "",
                             })
                             device_added = True
                     except Exception as e:
@@ -583,7 +555,8 @@ def there_is_adb_and_devices():
                                 "device_id": device_id, 
                                 "model": "Unknown", 
                                 "serial_number": device_id, 
-                                "versi_andro": "N/A"
+                                "versi_andro": "N/A",
+                                "abi": "",
                             })
                 
                 if available_devices:
