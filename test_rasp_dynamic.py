@@ -36,6 +36,9 @@ class DynamicHookPlanTest(unittest.TestCase):
         self.assertNotIn("integrity_installer", ids)
         self.assertNotIn("class_hide", ids)
         self.assertNotIn("Interceptor", js)  # dynamic script never hooks native libc
+        self.assertIn("exit_guard", ids)
+        self.assertIn("System.exit", js)
+        self.assertIn("killProcess", js)
         self.assertIn("[RASP-BYPASS]", js)
         self.assertIn('"Root / Tamper"', js)
 

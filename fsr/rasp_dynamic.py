@@ -538,6 +538,55 @@ _SSL_NATIVE_JS = """
     });
 """
 
+_EXIT_GUARD_JS = """
+    safeMany(@@LAYERS@@, 'System.exit / killProcess guard', function () {
+        function stackHint() {
+            try {
+                var Throwable = Java.use('java.lang.Throwable');
+                var Log = Java.use('android.util.Log');
+                var text = String(Log.getStackTraceString(Throwable.$new()));
+                var lines = text.split('\\n');
+                return lines.slice(0, 6).join(' <- ');
+            } catch (e) { return ''; }
+        }
+        try {
+            var System = Java.use('java.lang.System');
+            hookAll(System.exit, function (code) {
+                hit(@@PRIMARY_LAYER@@, 'System.exit(' + code + ') blocked ' + stackHint());
+            });
+        } catch (e) { /* ignore */ }
+        try {
+            var Runtime = Java.use('java.lang.Runtime');
+            if (Runtime.exit) hookAll(Runtime.exit, function (code) {
+                hit(@@PRIMARY_LAYER@@, 'Runtime.exit(' + code + ') blocked ' + stackHint());
+            });
+            if (Runtime.halt) hookAll(Runtime.halt, function (code) {
+                hit(@@PRIMARY_LAYER@@, 'Runtime.halt(' + code + ') blocked ' + stackHint());
+            });
+        } catch (e) { /* ignore */ }
+        try {
+            var Proc = Java.use('android.os.Process');
+            if (Proc.killProcess) hookAll(Proc.killProcess, function (pid) {
+                hit(@@PRIMARY_LAYER@@, 'Process.killProcess(' + pid + ') blocked ' + stackHint());
+            });
+            if (Proc.sendSignal) {
+                var sendOverloads = Proc.sendSignal.overloads || [];
+                for (var i = 0; i < sendOverloads.length; i++) {
+                    (function (over) {
+                        over.implementation = function (pid, sig) {
+                            if (sig === 9 || sig === 15) {
+                                hit(@@PRIMARY_LAYER@@, 'Process.sendSignal(' + pid + ',' + sig + ') blocked ' + stackHint());
+                                return;
+                            }
+                            return over.apply(this, arguments);
+                        };
+                    })(sendOverloads[i]);
+                }
+            }
+        } catch (e) { /* ignore */ }
+    });
+"""
+
 _APP_CHECKS_JS = """
     (function () {
         var targets = @@TARGETS@@;
@@ -768,6 +817,16 @@ def build_hook_plan(analysis, mode="default"):
             "Class.forName/ClassLoader hide",
             "Hide Xposed/Substrate/Frida class lookups.",
         )
+    # --- exit guard: RASP checks often self-terminate the app on detection ---
+    rasp_layers = [l for l in layers if l != "SSL Pinning"]
+    if rasp_layers:
+        add(
+            "exit_guard",
+            rasp_layers,
+            "System.exit / killProcess guard",
+            "Block app self-termination (System.exit, Runtime.exit/halt, killProcess) and log the caller stack.",
+        )
+
     if integ:
         add(
             "integrity_installer",
@@ -948,6 +1007,7 @@ def _js_block(module_id, layers, targets=None):
         "emulator_build": _EMULATOR_BUILD_JS,
         "integrity_installer": _INTEGRITY_INSTALLER_JS,
         "integrity_signatures": _INTEGRITY_SIGNATURES_JS,
+        "exit_guard": _EXIT_GUARD_JS,
         "ssl_okhttp": _SSL_OKHTTP_JS,
         "ssl_trustkit": _SSL_TRUSTKIT_JS,
         "ssl_trustmanager": _SSL_TRUSTMANAGER_JS,
