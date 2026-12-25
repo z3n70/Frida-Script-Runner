@@ -175,12 +175,77 @@ def craft_package_analysis(apk_path, timeout=180):
     result["ok"] = True
     result["data"] = data if isinstance(data, dict) else {}
     texts = _collect_text(data, [], limit=3000)
+    # Extra built-in parsers: string resources + DEX class search (no native libs needed)
+    extra_notes = []
+    try:
+        ok_res, res_data, res_err = _run_craft_cli(
+            ["android-resources-read", "--path", apk_path, "--with-strings", "true", "--limit", "400"],
+            timeout=min(timeout, 90),
+        )
+        if ok_res and isinstance(res_data, dict):
+            _collect_text(res_data, texts, limit=3800)
+            extra_notes.append("resources read")
+        elif res_err:
+            extra_notes.append("resources skipped")
+    except Exception:
+        pass
+
+    class_layers = {}
+    query_map = {
+        "root": "Root / Tamper",
+        "frida": "Hooking / Instrumentation",
+        "xposed": "Hooking / Instrumentation",
+        "ssl": "SSL Pinning",
+        "pin": "SSL Pinning",
+        "tamper": "Integrity / Signature",
+        "integrity": "Integrity / Signature",
+        "emulator": "Emulator",
+    }
+    classes_found = {}
+    for query, layer in query_map.items():
+        try:
+            ok_cls, cls_data, _err = _run_craft_cli(
+                ["android-classes-find", "--path", apk_path, "--query", query, "--limit", "60"],
+                timeout=min(timeout, 60),
+            )
+        except Exception:
+            ok_cls, cls_data = False, None
+        if not ok_cls or not isinstance(cls_data, dict):
+            continue
+        matches = _collect_text(cls_data, [], limit=400)
+        # keep only class-like names, bounded
+        names = []
+        for m in matches:
+            if len(m) < 200 and ("." in m or "/" in m) and " " not in m:
+                names.append(m)
+        names = sorted(set(names))[:20]
+        if not names:
+            continue
+        classes_found[query] = names
+        entry = class_layers.setdefault(layer, {"indicators": set(), "evidence": []})
+        entry["indicators"].add(f"class search: {query}")
+        for name in names[:8]:
+            if len(entry["evidence"]) < 8:
+                entry["evidence"].append(f"{query}: {name}")
+    if classes_found:
+        extra_notes.append("classes searched: " + ", ".join(sorted(classes_found)))
+    result["class_matches"] = classes_found
     try:
         from fsr.rasp_routes import RASP_INDICATORS
 
-        result["layers"] = _indicator_matches(texts, RASP_INDICATORS)
+        layers = _indicator_matches(texts, RASP_INDICATORS)
+        for layer, entry in class_layers.items():
+            cur = layers.setdefault(layer, {"indicators": set(), "evidence": []})
+            cur["indicators"] = set(cur.get("indicators") or []) | set(entry.get("indicators") or [])
+            cur["evidence"] = list(cur.get("evidence") or []) + list(entry.get("evidence") or [])
+        for entry in layers.values():
+            entry["indicators"] = sorted(entry["indicators"])
+            entry["evidence"] = entry["evidence"][:8]
+        result["layers"] = layers
     except Exception as exc:
         result["notes"].append(f"indicator mapping failed: {exc}")
+    if extra_notes:
+        result["notes"].extend(extra_notes)
     keywords = re.compile(
         r"ssl|pinn|cert|trust|root|frida|xposed|magisk|emulat|qemu|debug|tamper|integrity|attest|proxy",
         re.I,

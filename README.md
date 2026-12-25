@@ -199,8 +199,10 @@ auto-detected and enabled when their binaries are present.
   `{"steps":[{"action":"click_text","text":"Login"}]}`.
   `GET /rasp/analyze/<id>/hook-plan` previews the dynamic hook plan.
 - Pipeline stages: acquire APK → smali scan (RASP + SSL) → native analysis
-  (`rea` / `ghidra` / `craft` / `both` / `smart` / `all`) → Craft Anything MCP
-  evidence merge → dynamic hook plan + build crash-safe bundle
+  (`rea` / `ghidra` / `craft` / `both` / `smart` / `all`; native `.so` for the
+  selected ABI, auto-falls back to another available ABI, and REA/Craft also run
+  APK-level manifest/resources/DEX analysis when the APK has no native libs) →
+  Craft Anything MCP evidence merge → dynamic hook plan + build crash-safe bundle
   (`dynamic`, covering RASP + SSL layers) → AI match + gap hooks → run on device
   via Android MCP trigger → verify `RASP-BYPASS` gate.
 - Pentest Agent: new preset **RASP + SSL Pinning Auto** (`rasp_ssl_auto`) and

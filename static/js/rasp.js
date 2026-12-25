@@ -467,13 +467,23 @@
   function renderEngine(data, engine) {
     engineOutput.textContent = '';
     logTo(engineOutput, `$ engine: ${engine} (${data.abi || '-'})`);
-    logTo(engineOutput, `libraries: ${(data.libraries || []).map((l) => (typeof l === 'string' ? l : (l.library || l.name || '?'))).join(', ') || '(none)'}`);
+    const libs = (data.libraries || []).map((l) => (typeof l === 'string' ? l : (l.library || l.name || '?')));
+    logTo(engineOutput, `libraries: ${libs.join(', ') || '(none - APK-level analysis)'}`);
     if (data.available === false) logTo(engineOutput, '[warn] engine not available on this host');
     (data.notes || []).forEach((n) => logTo(engineOutput, '[note] ' + n));
 
-    (data.rea && data.rea.libraries ? data.rea.libraries : []).forEach((l) => {
-      logTo(engineOutput, `[rea] ${l.library}: ${(l.strings || []).length} RASP strings${l.error ? ' | ' + l.error : ''}`);
-    });
+    if (data.apk_analysis) {
+      const a = data.apk_analysis;
+      logTo(engineOutput, `[apk] entries=${a.entries || 0} dex=${a.dex_files || 0} abis=${(a.native_abis || []).join(',') || 'none'} manifest=${a.has_manifest ? 'yes' : 'no'}`);
+    }
+    if (data.rea) {
+      (data.rea.apk_analysis ? [data.rea.apk_analysis] : []).forEach((a) => {
+        logTo(engineOutput, `[rea] APK entries=${a.entries || 0} dex=${a.dex_files || 0} abis=${(a.native_abis || []).join(',') || 'none'}`);
+      });
+      (data.rea.libraries || []).forEach((l) => {
+        logTo(engineOutput, `[rea] ${l.library}: ${(l.strings || []).length} RASP strings${l.error ? ' | ' + l.error : ''}`);
+      });
+    }
     (data.ghidra && data.ghidra.functions ? data.ghidra.functions : []).forEach((f) => {
       logTo(engineOutput, '[ghidra] fn ' + f);
     });
@@ -484,6 +494,11 @@
       (data.craft_anything.libraries || []).forEach((l) => {
         logTo(engineOutput, `[craft] ${l.library}: ${(l.strings || []).length} RASP strings${l.error ? ' | ' + l.error : ''}`);
       });
+      const ca = data.craft_anything.apk_analysis;
+      if (ca) {
+        logTo(engineOutput, `[craft] APK package=${ca.package || 'unknown'} ok=${ca.ok ? 'yes' : 'no'}${ca.error ? ' | ' + ca.error : ''}`);
+        (ca.evidence || []).slice(0, 5).forEach((ev) => logTo(engineOutput, '[craft] evidence ' + String(ev).slice(0, 220)));
+      }
       (data.craft_anything.notes || []).forEach((n) => logTo(engineOutput, '[craft] ' + n));
     }
     if (data.mcp) {
@@ -495,7 +510,7 @@
     const layers = data.layers || {};
     const keys = Object.keys(layers);
     if (!keys.length) {
-      engineLayers.innerHTML = '<span class="badge text-bg-success">Tidak ada indikator native yang cocok</span>';
+      engineLayers.innerHTML = '<span class="badge text-bg-success">Tidak ada indikator tambahan dari engine ini</span>';
       return;
     }
     keys.forEach((layer) => {

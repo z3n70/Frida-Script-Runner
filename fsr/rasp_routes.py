@@ -26,8 +26,10 @@ from fsr.devices import there_is_adb_and_devices
 from fsr.llm_client import is_llm_configured, llm_chat
 from fsr import rasp_dynamic, toolchain
 from fsr.mcp_flows import (
+    _indicator_matches,
     android_trigger_actions,
     craft_native_analysis,
+    craft_package_analysis,
     enrich_analysis,
     engine_status as mcp_engine_status,
     mcp_ready,
@@ -1458,30 +1460,275 @@ def _count_smali(decoded_dir):
 
 
 # ---------------------------------------------------------------- autonomous pipeline
+def _apk_abis(apk_path):
+    """Return ABIs that actually contain .so files inside the APK."""
+    import zipfile
+
+    if not apk_path or not os.path.exists(apk_path):
+        return []
+    abis = set()
+    try:
+        with zipfile.ZipFile(apk_path) as zf:
+            for member in zf.namelist():
+                parts = member.split("/")
+                if len(parts) >= 3 and parts[0] == "lib" and member.endswith(".so"):
+                    abis.add(parts[1])
+    except Exception:
+        return []
+    ordered = [a for a in NATIVE_ABIS if a in abis]
+    ordered.extend(sorted(abis - set(NATIVE_ABIS)))
+    return ordered
+
+
+def _collect_strings(obj, out=None, limit=4000):
+    if out is None:
+        out = []
+    if len(out) >= limit:
+        return out
+    if isinstance(obj, str):
+        text = obj.strip()
+        if text:
+            out.append(text[:300])
+    elif isinstance(obj, dict):
+        for value in obj.values():
+            _collect_strings(value, out, limit)
+    elif isinstance(obj, list):
+        for item in obj:
+            _collect_strings(item, out, limit)
+    return out
+
+
+def _decoded_text_lines(analysis, limit_chars=400000):
+    """Collect decoded manifest/resources text already extracted in stage 2."""
+    decoded = analysis.get("decoded_dir") or ""
+    if not decoded or not os.path.isdir(decoded):
+        return []
+    chunks = []
+    total = 0
+    candidates = [os.path.join(decoded, "AndroidManifest.xml")]
+    res_dir = os.path.join(decoded, "res")
+    if os.path.isdir(res_dir):
+        for root, _dirs, files in os.walk(res_dir):
+            for fname in files:
+                if fname == "strings.xml" or fname.endswith(".xml"):
+                    candidates.append(os.path.join(root, fname))
+    for path in candidates:
+        if not os.path.isfile(path):
+            continue
+        try:
+            with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+                text = fh.read(200000)
+        except OSError:
+            continue
+        chunks.append(text)
+        total += len(text)
+        if total >= limit_chars:
+            break
+    return chunks
+
+
+def _rea_apk_analysis(analysis):
+    """REA APK-level analysis for APKs without native libraries (DEX/manifest evidence)."""
+    result = {"engine": "rea", "available": _rea_available(), "libraries": [], "notes": []}
+    if not result["available"]:
+        result["notes"].append("REA not available on this host (needs Node + rea-agents)")
+        return result
+    apk = analysis.get("apk_path")
+    if not apk or not os.path.exists(apk):
+        result["notes"].append("APK path not available")
+        return result
+
+    info = {
+        "path": os.path.basename(apk),
+        "entries": 0,
+        "dex_files": 0,
+        "native_abis": [],
+        "has_manifest": False,
+        "signing_schemes": [],
+    }
+    texts = []
+    paths = set()
+    ok, data, err = _rea_call(
+        ["inspect-artifact", apk, "--json", "--filter-output", "normalized_result"], timeout=120
+    )
+    if ok and isinstance(data, dict):
+        subject = (data.get("normalized_result") or {}).get("subject") or {}
+        info["format"] = subject.get("root_format")
+
+        def walk(obj):
+            if isinstance(obj, dict):
+                for key, value in obj.items():
+                    if key in ("logical_path", "path", "name") and isinstance(value, str) and value:
+                        paths.add(value)
+                    walk(value)
+            elif isinstance(obj, list):
+                for item in obj:
+                    walk(item)
+
+        walk(data)
+        info["entries"] = len(paths)
+        info["dex_files"] = sum(1 for p in paths if p.endswith(".dex"))
+        info["has_manifest"] = any(p.endswith("AndroidManifest.xml") for p in paths)
+        info["native_abis"] = sorted(
+            {m.group(1) for p in paths for m in [re.match(r"lib/([^/]+)/", p)] if m}
+        )
+        for p in paths:
+            low = p.lower()
+            if low.endswith("libflutter.so"):
+                texts.append("libflutter.so Flutter native TLS")
+            if low.endswith("network_security_config.xml"):
+                texts.append("network_security_config pin-set")
+        texts.extend(_collect_strings(data, limit=1200))
+        result["notes"].append(
+            f"REA APK inspect: {info['entries']} entries, {info['dex_files']} dex, "
+            f"native ABIs: {', '.join(info['native_abis']) or 'none'}"
+        )
+    else:
+        result["notes"].append(f"REA inspect-artifact failed: {err or 'unknown error'}")
+
+    ok, data, err = _rea_call(["inspect-apk-signature", apk, "--json"], timeout=60)
+    if ok and isinstance(data, dict):
+        nr = data.get("normalized_result") or {}
+        schemes = nr.get("schemes") or nr.get("signing_schemes") or []
+        if isinstance(schemes, list):
+            info["signing_schemes"] = [str(s) for s in schemes[:6]]
+        texts.extend(_collect_strings(data, limit=400))
+        result["notes"].append("REA APK signature inspected")
+    elif err:
+        result["notes"].append(f"REA signature inspect unavailable: {err[:180]}")
+
+    manifest_lines = _decoded_text_lines(analysis)
+    if manifest_lines:
+        texts.extend(manifest_lines)
+        result["notes"].append("REA APK-level scan: decoded manifest/resources included")
+    if os.environ.get("REA_JADX_MCP_JAR"):
+        result["notes"].append("REA JADX provider detected (inspect-android-package available)")
+
+    result["apk_analysis"] = info
+    try:
+        result["layers"] = _indicator_matches(texts, RASP_INDICATORS)
+    except Exception as exc:
+        result["notes"].append(f"indicator mapping failed: {exc}")
+    return result
+
+
+def _craft_apk_summary(analysis):
+    """Craft Anything APK-level analysis (manifest/resources/DEX metadata + evidence)."""
+    apk = analysis.get("apk_path")
+    if not apk or not os.path.exists(apk):
+        return None
+    raw = craft_package_analysis(apk, timeout=120)
+    return {
+        "engine": "craft-anything",
+        "available": raw.get("available", False),
+        "ok": bool(raw.get("ok")),
+        "package": raw.get("package"),
+        "layers": raw.get("layers") or {},
+        "evidence": (raw.get("evidence") or [])[:12],
+        "notes": raw.get("notes") or [],
+        "error": raw.get("error"),
+    }
+
+
+def _merge_analysis_layers(*layer_maps):
+    merged = _merge_engine_layers(*layer_maps)
+    return merged
+
+
+def _rea_full_analysis(analysis, libs):
+    native = _rea_native_analysis(libs) if libs else {
+        "engine": "rea", "available": _rea_available(), "libraries": [], "notes": []
+    }
+    apk_res = _rea_apk_analysis(analysis)
+    merged_layers = _merge_engine_layers(native.get("layers"), apk_res.get("layers"))
+    native["layers"] = merged_layers
+    native["apk_analysis"] = apk_res.get("apk_analysis")
+    native["notes"] = (native.get("notes") or []) + (apk_res.get("notes") or [])
+    native["available"] = bool(native.get("available") or apk_res.get("available"))
+    return native
+
+
+def _craft_full_analysis(analysis, libs):
+    result = {"engine": "craft-anything", "available": bool(toolchain.find_craft_cli()),
+              "libraries": [], "notes": []}
+    layers = {}
+    if libs:
+        native = craft_native_analysis(libs)
+        result["libraries"] = native.get("libraries") or []
+        result["notes"].extend(native.get("notes") or [])
+        layers = native.get("layers") or {}
+    apk_summary = _craft_apk_summary(analysis)
+    if apk_summary:
+        merged = _merge_engine_layers(layers, apk_summary.get("layers"))
+        for layer, entry in merged.items():
+            # keep evidence from both sources for UI/console
+            pass
+        layers = merged
+        result["apk_analysis"] = apk_summary
+        result["notes"].extend(apk_summary.get("notes") or [])
+        if apk_summary.get("error"):
+            result["notes"].append(f"Craft APK analysis error: {str(apk_summary['error'])[:300]}")
+        elif apk_summary.get("ok"):
+            result["notes"].append(
+                "Craft Anything APK analysis: package=" + str(apk_summary.get("package") or "unknown")
+            )
+        result["available"] = bool(result["available"] or apk_summary.get("available"))
+    result["layers"] = layers
+    return result
+
+
 def _do_native(analysis, engine="native", abi=None):
-    """Shared native-analysis step (route + pipeline)."""
-    abi = (abi or analysis.get("abi") or "arm64-v8a").strip()
-    libs = _extract_native_libs(analysis["id"], analysis.get("apk_path"), abi=abi)
+    """Shared native + APK-level analysis step (route + pipeline).
+
+    REA / Craft also run at APK level when the APK has no ``.so`` for the
+    requested ABI (manifest/resources/DEX evidence), so analysis never stops at
+    "No native libs".
+    """
+    requested_abi = (abi or analysis.get("abi") or "arm64-v8a").strip()
+    abi = requested_abi
+    apk_path = analysis.get("apk_path")
+    available_abis = _apk_abis(apk_path)
+    libs = _extract_native_libs(analysis["id"], apk_path, abi=abi)
+    notes = []
+    if not libs and available_abis:
+        for candidate in available_abis:
+            if candidate == abi:
+                continue
+            libs = _extract_native_libs(analysis["id"], apk_path, abi=candidate)
+            if libs:
+                abi = candidate
+                notes.append(
+                    f"No native libs for {requested_abi}; using {candidate} "
+                    f"(available ABIs: {', '.join(available_abis)})"
+                )
+                break
     if not libs:
-        return {
-            "success": True,
-            "engine": engine,
-            "available": True,
-            "notes": [f"No native libs for {abi}"],
-            "layers": {},
-            "abi": abi,
-            "libraries": [],
-        }
+        notes.append(
+            f"No native libs for {requested_abi} "
+            f"(available ABIs: {', '.join(available_abis) or 'none'})"
+        )
 
     if engine == "rea":
-        result = _rea_native_analysis(libs)
+        result = _rea_full_analysis(analysis, libs)
+        result["notes"] = notes + (result.get("notes") or [])
     elif engine == "ghidra":
-        result = _ghidra_native_analysis(libs)
+        if libs:
+            result = _ghidra_native_analysis(libs)
+        else:
+            result = {
+                "engine": "ghidra",
+                "available": _ghidra_available(),
+                "layers": {},
+                "libraries": [],
+                "notes": ["Ghidra native analysis needs native .so libraries"],
+            }
+        result["notes"] = notes + (result.get("notes") or [])
     elif engine in ("craft", "craft-anything"):
-        result = craft_native_analysis(libs)
+        result = _craft_full_analysis(analysis, libs)
+        result["notes"] = notes + (result.get("notes") or [])
     elif engine in ("rea+craft", "smart"):
-        rea_res = _rea_native_analysis(libs)
-        craft_res = craft_native_analysis(libs)
+        rea_res = _rea_full_analysis(analysis, libs)
+        craft_res = _craft_full_analysis(analysis, libs)
         merged = _merge_engine_layers(rea_res.get("layers"), craft_res.get("layers"))
         result = {
             "engine": engine,
@@ -1489,11 +1736,14 @@ def _do_native(analysis, engine="native", abi=None):
             "layers": merged,
             "rea": rea_res,
             "craft_anything": craft_res,
-            "notes": (rea_res.get("notes") or []) + (craft_res.get("notes") or []),
+            "notes": notes + (rea_res.get("notes") or []) + (craft_res.get("notes") or []),
         }
     elif engine == "both":
-        rea_res = _rea_native_analysis(libs)
-        ghidra_res = _ghidra_native_analysis(libs)
+        rea_res = _rea_full_analysis(analysis, libs)
+        ghidra_res = _ghidra_native_analysis(libs) if libs else {
+            "engine": "ghidra", "available": _ghidra_available(), "layers": {},
+            "libraries": [], "notes": ["Ghidra native analysis needs native .so libraries"],
+        }
         merged = _merge_engine_layers(rea_res.get("layers"), ghidra_res.get("layers"))
         result = {
             "engine": "both",
@@ -1501,12 +1751,15 @@ def _do_native(analysis, engine="native", abi=None):
             "layers": merged,
             "rea": rea_res,
             "ghidra": ghidra_res,
-            "notes": (rea_res.get("notes") or []) + (ghidra_res.get("notes") or []),
+            "notes": notes + (rea_res.get("notes") or []) + (ghidra_res.get("notes") or []),
         }
     elif engine in ("all", "mcp"):
-        rea_res = _rea_native_analysis(libs)
-        ghidra_res = _ghidra_native_analysis(libs)
-        craft_res = craft_native_analysis(libs)
+        rea_res = _rea_full_analysis(analysis, libs)
+        ghidra_res = _ghidra_native_analysis(libs) if libs else {
+            "engine": "ghidra", "available": _ghidra_available(), "layers": {},
+            "libraries": [], "notes": ["Ghidra native analysis needs native .so libraries"],
+        }
+        craft_res = _craft_full_analysis(analysis, libs)
         merged = _merge_engine_layers(
             rea_res.get("layers"), ghidra_res.get("layers"), craft_res.get("layers")
         )
@@ -1522,7 +1775,8 @@ def _do_native(analysis, engine="native", abi=None):
             "ghidra": ghidra_res,
             "craft_anything": craft_res,
             "notes": (
-                (rea_res.get("notes") or [])
+                notes
+                + (rea_res.get("notes") or [])
                 + (ghidra_res.get("notes") or [])
                 + (craft_res.get("notes") or [])
             ),
@@ -1531,13 +1785,17 @@ def _do_native(analysis, engine="native", abi=None):
         result = {
             "engine": "native",
             "available": True,
-            "layers": _native_keyword_scan(libs),
+            "layers": _native_keyword_scan(libs) if libs else {},
             "libraries": [os.path.basename(l) for l in libs],
-            "notes": ["Offline string scan - no disassembler provider required"],
+            "notes": notes + (
+                ["Offline string scan - no disassembler provider required"]
+                if libs else ["Offline native scan skipped: no native libraries"]
+            ),
         }
 
     result["success"] = True
     result["abi"] = abi
+    result["requested_abi"] = requested_abi
     result["libraries"] = result.get("libraries") or [os.path.basename(l) for l in libs]
     analysis["native_analysis"] = {"engine": engine, "result": result, "at": time.time()}
     merged = _merge_engine_layers(analysis.get("findings"), result.get("layers"))
@@ -1786,10 +2044,22 @@ def _run_pipeline_locked(package=None, apk_path=None, engine="native", abi="arm6
     _save_analysis(analysis)
     step("detect", "ok", layers=active, weak_layers=weak, classes=_count_smali(decoded))
 
-    # 3 analyze (REA / Ghidra / Craft native)
-    if libs:
+    # 3 analyze (REA / Ghidra / Craft) - REA & Craft also run APK-level when no .so
+    engine_key = (engine or "native").strip().lower()
+    can_analyze_apk = engine_key in (
+        "rea", "craft", "craft-anything", "rea+craft", "smart", "all", "mcp", "both"
+    )
+    if libs or can_analyze_apk:
         native = _do_native(analysis, engine=engine, abi=abi)
-        step("analyze", "ok", engine=engine, layers=list((native.get("layers") or {}).keys()), new=native.get("new_layers"))
+        step(
+            "analyze",
+            "ok",
+            engine=engine,
+            abi=native.get("abi"),
+            libraries=len(native.get("libraries") or []),
+            layers=list((native.get("layers") or {}).keys()),
+            new=native.get("new_layers"),
+        )
     else:
         step("analyze", "skipped", reason="no native libraries")
 
