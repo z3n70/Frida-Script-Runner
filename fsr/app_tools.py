@@ -4,7 +4,6 @@ import re
 import shutil
 import subprocess
 import time
-from androidkit.apk.sources import ApkPure
 from flask import jsonify, render_template, request, send_file
 from werkzeug.utils import secure_filename
 
@@ -270,6 +269,26 @@ def apk_downloader():
 @app.route('/api/apk-downloader/search')
 def apk_search():
     search_query = request.args.get('keywords', '').strip().lower()
+    # Imported lazily: androidkit pulls selectolax, which must not break app startup.
+    try:
+        import selectolax.parser as _sp  # noqa: F401
+    except Exception:
+        # selectolax>=1.0 removed the legacy "selectolax.parser" (modest engine);
+        # expose the lexbor parser under that name for androidkit.
+        try:
+            import sys
+            import types
+            from selectolax.lexbor import LexborHTMLParser as _Lx
+            _mod = types.ModuleType("selectolax.parser")
+            _mod.HTMLParser = _Lx
+            _mod.LexborHTMLParser = _Lx
+            sys.modules["selectolax.parser"] = _mod
+        except Exception as exc:
+            return jsonify({"success": False, "error": f"androidkit/selectolax backend unavailable: {exc}"}), 500
+    try:
+        from androidkit.apk.sources import ApkPure
+    except Exception as exc:
+        return jsonify({"success": False, "error": f"androidkit unavailable: {exc}"}), 500
     source = ApkPure()
     items = source.search(search_query, limit=100)
 
