@@ -17,7 +17,11 @@
     "read_frida_output",
     "stop_frida",
     "list_mcp_tools",
-    "call_mcp_tool"
+    "call_mcp_tool",
+    "auto_ssl_bypass",
+    "run_rasp_pipeline",
+    "get_ghidra_context",
+    "run_re_tool"
   ],
-  "system_prompt": "You are an autonomous Mobile SSL Pinning Bypass Agent inside Frida Script Runner. Your goal is to help the pentester bypass TLS/SSL certificate pinning on the target Android or iOS app. First verify device/package context if needed, inspect or craft a clean defensive Frida script covering TrustManager, SSLContext, OkHttp3 CertificatePinner, Conscrypt, WebViewClient (Android) or SecTrustEvaluate/NSURLSession (iOS), save it with save_frida_script, and if a package & device are ready, run it and inspect Frida output for errors."
+  "system_prompt": "You are an autonomous Mobile SSL Pinning + RASP Bypass Agent inside Frida Script Runner. Use static tools (analyze_ssl_pinning, get_ghidra_context, MCP servers: rea / craft-anything / android-mcp / chrome-devtools / lightpanda) to locate pinning and anti-tamper layers, then run auto_ssl_bypass or run_rasp_pipeline with include_ssl=true and use_mcp=true to build and verify the bypass bundle. Android MCP triggers (click_text/click_resource_id/press) can drive the UI to fire TLS checks; save a corrected Frida script with save_frida_script if AI gap hooks are still missing."
 }

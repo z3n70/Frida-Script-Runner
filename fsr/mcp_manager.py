@@ -15,7 +15,7 @@ import shlex
 import threading
 import time
 
-from fsr import mcp_client
+from fsr import mcp_client, toolchain
 from fsr.state import BASE_DIR
 
 CONFIG_DIR = os.path.join(BASE_DIR, "config")
@@ -40,20 +40,60 @@ def _first_existing(*paths):
     return ""
 
 
-_NODE24 = _first_existing(
-    "/opt/homebrew/opt/node@24/bin/node",
-    "/opt/homebrew/bin/node",
-    "/usr/local/bin/node",
-)
-_REA_SCRIPT = _first_existing(
-    "/opt/homebrew/lib/node_modules/rea-agents/scripts/rea.mjs",
-    "/usr/local/lib/node_modules/rea-agents/scripts/rea.mjs",
-)
+_NODE24, _REA_SCRIPT = toolchain.find_rea()
+_REA_READY = bool(_NODE24 and _REA_SCRIPT)
+_ANDROID_MCP = toolchain.find_android_mcp()
+_CHROME_DEVTOOLS = toolchain.find_chrome_devtools()
+_CHROME_BIN = toolchain.find_chrome_binary()
+_CRAFT_CLI = toolchain.find_craft_cli()
+_LIGHTPANDA = toolchain.find_lightpanda()
+_UVX = toolchain.find_uvx()
 _CODEBASE_MEMORY = _first_existing(
     os.path.expanduser("~/.local/bin/codebase-memory-mcp"),
     "/usr/local/bin/codebase-memory-mcp",
 )
-_REA_READY = bool(_NODE24 and _REA_SCRIPT)
+
+_BUILTIN_PATH_ENV = {
+    "PATH": os.pathsep.join(list(toolchain.path_prefixes()) + [os.environ.get("PATH", "")])
+}
+
+
+def _which(name):
+    from shutil import which
+
+    return which(name) or ""
+
+
+def _stdio_builtin(command, args, enabled, timeout=60, env=None):
+    return {
+        "transport": "stdio",
+        "command": command,
+        "args": list(args),
+        "env": dict(env or _BUILTIN_PATH_ENV),
+        "cwd": "",
+        "url": "",
+        "headers": {},
+        "timeout": timeout,
+        "enabled": bool(enabled),
+    }
+
+
+def _chrome_devtools_args():
+    args = ["--headless", "--isolated", "--no-page-id-routing"]
+    if _CHROME_BIN:
+        args += ["--executablePath", _CHROME_BIN]
+    if os.name == "posix" and (
+        os.path.exists("/.dockerenv")
+        or os.environ.get("FSR_CHROME_NO_SANDBOX") == "1"
+        or os.environ.get("FSR_CHROME_SANDBOX") != "1"
+    ):
+        # headless Chrome in containers/CI often cannot use the user-namespace
+        # sandbox; set FSR_CHROME_SANDBOX=1 to force the sandbox on a desktop.
+        args += ["--chrome-arg=--no-sandbox", "--chrome-arg=--disable-dev-shm-usage"]
+    if not _CHROME_DEVTOOLS:
+        args = ["-y", "chrome-devtools-mcp@latest"] + args
+    return args
+
 
 BUILTIN_SERVERS = {
     "rea": {
@@ -64,15 +104,68 @@ BUILTIN_SERVERS = {
             "decompile, xrefs, native analysis. Provider-free commands work out of the box; deep analysis "
             "needs a configured provider (Ghidra/Hopper/IDA)."
         ),
-        "transport": "stdio",
-        "command": _NODE24 or "npx",
-        "args": [_REA_SCRIPT, "mcp"] if _REA_READY else ["-y", "rea-agents@latest", "mcp"],
-        "env": {},
-        "cwd": "",
-        "url": "",
-        "headers": {},
-        "timeout": 60,
-        "enabled": _REA_READY,
+        **_stdio_builtin(
+            _NODE24 or "npx",
+            [_REA_SCRIPT, "mcp"] if _REA_READY else ["-y", "rea-agents@latest", "mcp"],
+            _REA_READY,
+            timeout=60,
+        ),
+    },
+    "android-mcp": {
+        "name": "Android MCP",
+        "category": "Device / Runtime",
+        "description": (
+            "Android device automation MCP server (CursorTouch/Android-MCP): screen snapshot with "
+            "element refs, tap/click/type/swipe/press, wait-for-element. Uses ADB only; no on-device app."
+        ),
+        **_stdio_builtin(
+            _ANDROID_MCP or _UVX or "uvx",
+            [] if _ANDROID_MCP else ["--python", "3.13", "android-mcp"],
+            bool(_ANDROID_MCP or _UVX),
+            timeout=60,
+        ),
+    },
+    "chrome-devtools": {
+        "name": "Chrome DevTools MCP",
+        "category": "Browser",
+        "description": (
+            "Chrome DevTools MCP (ChromeDevTools/chrome-devtools-mcp): drive headless Chrome, inspect "
+            "DOM/console/network, evaluate JS and capture screens for WebView / web-target triage."
+        ),
+        **_stdio_builtin(
+            _CHROME_DEVTOOLS or "npx",
+            _chrome_devtools_args(),
+            bool(_CHROME_DEVTOOLS),
+            timeout=90,
+        ),
+    },
+    "craft-anything": {
+        "name": "Craft Anything MCP",
+        "category": "Reverse Engineering",
+        "description": (
+            "Craft Anything (storytold/craft-anything) deep-mode MCP: built-in Android/DEX/APK, native, "
+            ".NET/Java and web RE tools with an evidence ledger (320+ tools). No external AI required."
+        ),
+        **_stdio_builtin(
+            _CRAFT_CLI or "craft-anything-cli",
+            ["mcp", "--deep", "--all-tools"],
+            bool(_CRAFT_CLI),
+            timeout=120,
+        ),
+    },
+    "lightpanda": {
+        "name": "Lightpanda MCP",
+        "category": "Browser",
+        "description": (
+            "Lightpanda native MCP server (lightpanda-io/browser): lightweight headless browser with "
+            "CDP/MCP tools for fast page tree, links, scripts and structured data extraction."
+        ),
+        **_stdio_builtin(
+            _LIGHTPANDA or "lightpanda",
+            ["mcp"],
+            bool(_LIGHTPANDA),
+            timeout=90,
+        ),
     },
     "burp": {
         "name": "Burp Suite MCP",
@@ -422,6 +515,31 @@ def _store():
             base["id"] = sid
             base["builtin"] = True
             base["source"] = "builtin"
+            # Auto-detected builtins must follow binary moves (nvm Node upgrade,
+            # newly installed tools) without losing the user's enabled toggle/tools.
+            default = BUILTIN_SERVERS[sid]
+            refresh = bool(default.get("enabled")) and sid in (
+                "rea", "android-mcp", "chrome-devtools", "craft-anything", "lightpanda"
+            )
+            if refresh and default.get("transport") == "stdio":
+                # Keep user overrides, but repair a stale stored path (older Node
+                # version, tool moved/reinstalled) with the freshly detected one.
+                stored_cmd = base.get("command") or ""
+                stored_args = list(base.get("args") or [])
+                stale_cmd = os.path.isabs(stored_cmd) is False and stored_cmd not in ("", "npx", "uvx") and not _which(stored_cmd)
+                stale_path = any(
+                    isinstance(a, str) and os.path.isabs(a) and not os.path.exists(a)
+                    for a in [stored_cmd] + stored_args
+                )
+                default_env = default.get("env") or {}
+                same_default = stored_cmd == default.get("command")
+                if stale_cmd or stale_path or same_default:
+                    base["command"] = default["command"]
+                    base["args"] = list(default.get("args") or [])
+                    base_env = dict(base.get("env") or {})
+                    for key, value in default_env.items():
+                        base_env[key] = value
+                    base["env"] = base_env
             merged["servers"][sid] = base
         else:
             rec.setdefault("id", sid)

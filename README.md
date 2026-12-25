@@ -150,6 +150,49 @@ If you want to use AI-powered script generation:
 
 ---
 
+## MCP Reverse-Engineering & Auto RASP/SSL Bypass
+
+FSR ships built-in MCP presets (MCP Servers page → `/mcp`) and an MCP-assisted
+RASP + SSL Pinning pipeline:
+
+| MCP Server | Repo | Install / command |
+| --- | --- | --- |
+| **REA** | `morluto/rea` (`rea-agents`) | needs Node 22.23.4+/24.22.1+; `npm i -g rea-agents@latest` |
+| **Ghidra MCP** | GhidraMCP bridge | set `GHIDRA_SERVER_URL` (default `http://127.0.0.1:8080/`) or configure stdio bridge |
+| **Android MCP** | `CursorTouch/Android-MCP` | `uv tool install --python 3.13 android-mcp` (ADB-only device automation) |
+| **Chrome DevTools MCP** | `ChromeDevTools/chrome-devtools-mcp` | `npm i -g chrome-devtools-mcp@latest` (needs local Chrome for live calls) |
+| **Craft Anything MCP** | `storytold/craft-anything` | release CLI at `tools/craft-anything/bin/craft-anything-cli` (`mcp --deep --all-tools`) |
+| **Lightpanda MCP** | `lightpanda-io/browser` | binary at `tools/lightpanda/lightpanda` (`mcp`) |
+
+One-shot install/update (Linux x86_64):
+
+```bash
+./scripts/setup_mcp_tools.sh
+```
+
+Then restart FSR and open **MCP Servers** (`/mcp`) — the six servers are
+auto-detected and enabled when their binaries are present.
+
+### RASP + SSL Pinning flow
+
+- `GET /rasp` → layer scan now includes the **SSL Pinning** layer
+  (OkHttp `CertificatePinner`, TrustKit, Conscrypt, Network Security Config,
+  Flutter/native TLS).
+- **Auto (full)** / `POST /rasp/auto` and `POST /rasp/auto-ssl` accept:
+  `include_ssl=true`, `use_mcp=true`, optional `web_targets`, and an optional
+  Android MCP `trigger` such as
+  `{"steps":[{"action":"click_text","text":"Login"}]}`.
+- Pipeline stages: acquire APK → smali scan (RASP + SSL) → native analysis
+  (`rea` / `ghidra` / `craft` / `both` / `smart` / `all`) → Craft Anything MCP
+  evidence merge → build crash-safe bundle (`rasp-bypass.js` +
+  `ssl-pinning-bypass.js`) → AI match + gap hooks → run on device via Android
+  MCP trigger → verify `RASP-BYPASS` gate.
+- Pentest Agent: new preset **RASP + SSL Pinning Auto** (`rasp_ssl_auto`) and
+  agent tools `run_rasp_pipeline` / `auto_ssl_bypass` / `list_mcp_tools` /
+  `call_mcp_tool`; Pentest engine adds `ssl_bypass_auto` and `mcp_call` tools.
+
+---
+
 ## Usage
 
 ### Basic Usage

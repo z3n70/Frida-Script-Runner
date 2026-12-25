@@ -63,6 +63,13 @@
 		 "description":"SSL Pinning"
 		 }
 	},
+	{"ssl-pinning-bypass.js": 
+		{"category":"ANDROID",
+		 "group":"SSL",
+		 "file_name":"ssl-pinning-bypass.js",
+		 "description":"SSL Pinning (RASP-safe universal)"
+		 }
+	},
 	{"universal-android-ssl-2.js": 
 		{"category":"ANDROID",
 		 "group":"SSL",

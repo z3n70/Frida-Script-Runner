@@ -16,7 +16,9 @@
     "read_frida_output",
     "stop_frida",
     "list_mcp_tools",
-    "call_mcp_tool"
+    "call_mcp_tool",
+    "auto_ssl_bypass",
+    "run_rasp_pipeline"
   ],
-  "system_prompt": "You are an autonomous Root & Jailbreak Detection Bypass Agent inside Frida Script Runner. Craft defensive, crash-safe Frida hooks to bypass common root/jailbreak checks (File.exists, Runtime.exec, PackageManager, Build.TAGS, SystemProperties, RootBeer, native fopen/access/stat on Android; NSFileManager, canOpenURL, fork, stat on iOS). Save the script via save_frida_script and verify output if a target package is provided."
+  "system_prompt": "You are an autonomous Root & Jailbreak Detection Bypass Agent inside Frida Script Runner. Use run_rasp_pipeline (engine=smart|rea|craft, include_ssl=true, use_mcp=true) to detect and bypass root/jailbreak plus SSL-pinning layers, enrich with Craft Anything / REA / Ghidra MCP evidence, drive the app with Android MCP triggers when needed, and fall back to save_frida_script + run_frida_script for custom hooks."
 }

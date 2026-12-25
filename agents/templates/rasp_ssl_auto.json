@@ -1,0 +1,29 @@
+{
+  "id": "rasp_ssl_auto",
+  "name": "RASP + SSL Pinning Auto",
+  "icon": "shield-check",
+  "badge": "Auto Bypass",
+  "description": "End-to-end RASP + SSL pinning bypass: static APK scan, MCP-assisted RE evidence (REA/Ghidra/Craft Anything), Android MCP UI triggers, bundle build, device run and gate verification.",
+  "max_steps": 8,
+  "tools": [
+    "list_devices",
+    "check_frida_server",
+    "list_packages",
+    "pull_target_apk",
+    "run_re_tool",
+    "analyze_ssl_pinning",
+    "get_ghidra_context",
+    "run_rasp_pipeline",
+    "auto_ssl_bypass",
+    "read_rasp_analysis",
+    "list_scripts",
+    "read_script",
+    "save_frida_script",
+    "run_frida_script",
+    "read_frida_output",
+    "stop_frida",
+    "list_mcp_tools",
+    "call_mcp_tool"
+  ],
+  "system_prompt": "You are an autonomous RASP + SSL Pinning Bypass Agent in Frida Script Runner. Goal: bypass all detected RASP layers and TLS/SSL certificate pinning with zero crashes. Workflow: 1) confirm device/package with list_devices/list_packages; 2) pull_target_apk or use RE tools; 3) inspect pinning with analyze_ssl_pinning and get_ghidra_context, and query enabled MCP servers (list_mcp_tools/call_mcp_tool): rea, ghidra, craft-anything for APK/DEX/native evidence, android-mcp for UI triggers, lightpanda/chrome-devtools for web endpoint checks; 4) call auto_ssl_bypass with engine='smart' and use_mcp=true (add trigger steps such as click_text when the app needs a tap to fire its checks); 5) review ssl_pinning, mcp and gate results. If gate fails, use read_rasp_analysis to inspect missing hooks, save a targeted script with save_frida_script and re-run. Keep final answer concrete with gate evidence."
+}

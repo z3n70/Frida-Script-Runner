@@ -13,6 +13,7 @@ import uuid
 
 from flask import jsonify, render_template, request
 
+from fsr import toolchain
 from fsr.state import BASE_DIR, app, log_to_fsr_logs, socketio
 
 TOOLS_DIR = os.path.join(BASE_DIR, "tools")
@@ -102,7 +103,7 @@ TOOL_CATALOG = {
         "command": "npx -y rea-agents@latest {command} {target} {extra}",
         "setup": ["npx -y rea-agents@latest --version"],
         "artifacts": ["*.json"],
-        "requires": "Node 22/24 (FSR uses /opt/homebrew/opt/node@24). Deep native analysis needs Ghidra/Hopper/IDA; `rea config` sets providers.",
+        "requires": "Node 22.23.4+/24.22.1+ and rea-agents. Deep native analysis needs Ghidra/Hopper/IDA; `rea config` sets providers.",
     },
 }
 
@@ -153,26 +154,26 @@ def _tool_status(tool_id):
 
 def _check_prereqs(tool_id):
     """Report which external binaries the tool needs are present."""
+    if tool_id == "rea":
+        node, script = toolchain.find_rea()
+        return {"node": bool(node), "rea-agents": bool(script)}
     need = {
         "blutter": ["git", "python3", "cmake", "ninja"],
         "dexunprotector": ["git", "python3", "jadx", "adb"],
         "arthook": ["git", "cmake"],
         "kinjector": ["git", "make", "docker", "adb"],
-        "rea": ["npx", "node"],
     }.get(tool_id, [])
     return {b: bool(shutil.which(b)) for b in need}
 
 
-NODE24_BIN = "/opt/homebrew/opt/node@24/bin"
-
-
 def _rea_env():
-    """REA needs Node 22/24; the system node is 26 and unsupported."""
-    env = {}
-    node24 = os.path.join(NODE24_BIN, "node")
-    if os.path.isfile(node24):
-        env["PATH"] = NODE24_BIN + os.pathsep + os.environ.get("PATH", "")
-    return env
+    """Return PATH with the REA-supported Node/uv/project tool dirs prepended."""
+    return toolchain.tool_env()
+
+
+def _rea_paths():
+    """Resolve the installed REA (node, script) pair for direct CLI runs."""
+    return toolchain.find_rea()
 
 
 def _emit(tool_id, run_id, stream, line):
@@ -253,6 +254,21 @@ APK_LIBRARY_DIR = os.path.join(BASE_DIR, "tmp", "apk_library")
 def _build_command(tool_id, action, values):
     """Render the shell command for a tool action, or None if unsupported."""
     spec = TOOL_CATALOG[tool_id]
+    if tool_id == "rea":
+        node, script = _rea_paths()
+        if node and script:
+            filled = dict(values)
+            filled["command"] = values.get("command") or "--help"
+            filled["target"] = values.get("target") or ""
+            filled["extra"] = values.get("extra") or ""
+            target = filled["target"]
+            if target and not os.path.isabs(target) and os.path.exists(os.path.join(BASE_DIR, target)):
+                filled["target"] = os.path.join(BASE_DIR, target)
+            template = (
+                f"{_shell_quote(node)} {_shell_quote(script)} "
+                "{command} {target} {extra}"
+            )
+            return _render_command(template, filled)
     if action == "build":
         template = spec.get("build")
     elif action == "deploy":
@@ -420,11 +436,14 @@ def api_re_tools_list():
 def api_re_tools_clone(tool_id):
     if tool_id not in TOOL_CATALOG:
         return jsonify({"success": False, "error": "Unknown tool"}), 404
-    if TOOL_CATALOG[tool_id]["kind"] == "npm":
-        run_id = uuid.uuid4().hex[:10]
-        command = "npx -y rea-agents@latest --version"
-        _run_command(tool_id, run_id, command, cwd=BASE_DIR, env=_rea_env())
-        return jsonify({"success": True, "run_id": run_id, "command": command + "  (npm package: nothing to clone)"})
+    node, script = _rea_paths()
+    if not node or not script:
+        return jsonify({"success": False, "error": "REA is not installed (needs Node 22.23.4+/24.22.1+ and rea-agents)"}), 400
+    run_id = uuid.uuid4().hex[:10]
+    command = f"{_shell_quote(node)} {_shell_quote(script)} --version"
+    run_env = _rea_env()
+    _run_command(tool_id, run_id, command, cwd=BASE_DIR, env={"PATH": run_env.get("PATH", "")})
+    return jsonify({"success": True, "run_id": run_id, "command": command + "  (rea-agents npm package)"})
     repo = TOOL_CATALOG[tool_id]["repo"]
     target = _tool_dir(tool_id)
     run_id = uuid.uuid4().hex[:10]

@@ -14,7 +14,8 @@
     "get_ghidra_context",
     "run_adb_shell",
     "list_mcp_tools",
-    "call_mcp_tool"
+    "call_mcp_tool",
+    "run_re_tool"
   ],
   "system_prompt": "You are an autonomous Mobile App Reconnaissance Agent inside Frida Script Runner. Gather live device info, Frida server status, target package details, and safe read-only ADB diagnostics (getprop, dumpsys package, pm list) to produce a crisp, actionable pentest triage summary and recommended next hooks."
 }

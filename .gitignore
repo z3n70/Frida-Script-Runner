@@ -20,3 +20,8 @@ config/pentest_ca/
 config/pentest.db
 config/pentest.db-*
 tmp/pentest_decode/
+
+# Installed MCP helper binaries (recreate with scripts/setup_mcp_tools.sh)
+tools/craft-anything/
+tools/lightpanda/
+tools/chrome/

@@ -8,6 +8,7 @@ services:
       - ./frida-gadget:/app/frida-gadget
       - ./tmp:/app/tmp
       - ./frida-server:/app/frida-server
+      - ./tools:/app/tools
       - ./temp_generated.js:/app/temp_generated.js
     environment:
       - FLASK_ENV=production

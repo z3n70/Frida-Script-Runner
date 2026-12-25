@@ -148,6 +148,7 @@
     }
     if ($('raspVerbose').checked) body.append('verbose', 'true');
     body.append('abi', $('raspAbi').value);
+    if ($('raspUseMcp') && $('raspUseMcp').checked) body.append('use_mcp', 'true');
 
     analyzeBtn.disabled = true;
     analyzeBtn.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Scanning...';
@@ -406,7 +407,11 @@
       jsonFetch(`/rasp/analyze/${state.analysisId}/native`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ engine, abi: $('raspAbi').value }),
+        body: JSON.stringify({
+          engine,
+          abi: $('raspAbi').value,
+          use_mcp: $('raspUseMcp') ? $('raspUseMcp').checked : true,
+        }),
       }).then(({ data }) => {
         if (!data.success) {
           logTo(engineOutput, '[error] ' + (data.error || 'analysis failed'));
@@ -426,11 +431,10 @@
   function renderEngine(data, engine) {
     engineOutput.textContent = '';
     logTo(engineOutput, `$ engine: ${engine} (${data.abi || '-'})`);
-    logTo(engineOutput, `libraries: ${(data.libraries || []).join(', ') || '(none)'}`);
+    logTo(engineOutput, `libraries: ${(data.libraries || []).map((l) => (typeof l === 'string' ? l : (l.library || l.name || '?'))).join(', ') || '(none)'}`);
     if (data.available === false) logTo(engineOutput, '[warn] engine not available on this host');
     (data.notes || []).forEach((n) => logTo(engineOutput, '[note] ' + n));
 
-    const libs = data.libraries || [];
     (data.rea && data.rea.libraries ? data.rea.libraries : []).forEach((l) => {
       logTo(engineOutput, `[rea] ${l.library}: ${(l.strings || []).length} RASP strings${l.error ? ' | ' + l.error : ''}`);
     });
@@ -440,6 +444,16 @@
     (data.ghidra && data.ghidra.strings ? data.ghidra.strings : []).slice(0, 25).forEach((s) => {
       logTo(engineOutput, '[ghidra] str ' + s);
     });
+    if (data.craft_anything) {
+      (data.craft_anything.libraries || []).forEach((l) => {
+        logTo(engineOutput, `[craft] ${l.library}: ${(l.strings || []).length} RASP strings${l.error ? ' | ' + l.error : ''}`);
+      });
+      (data.craft_anything.notes || []).forEach((n) => logTo(engineOutput, '[craft] ' + n));
+    }
+    if (data.mcp) {
+      logTo(engineOutput, `[mcp] used=${data.mcp.used ? 'yes' : 'no'} engines=${(data.mcp.engines || []).join(',') || '-'} added=${(data.mcp.added_layers || []).join(',') || '-'}`);
+      (data.mcp.notes || []).forEach((n) => logTo(engineOutput, '[mcp] ' + n));
+    }
 
     engineLayers.innerHTML = '';
     const layers = data.layers || {};
@@ -849,10 +863,12 @@
     const body = new FormData();
     if (mode === 'package') body.append('package_name', pkg);
     else body.append('apkFile', fileInput.files[0]);
-    body.append('engine', 'rea');
+    body.append('engine', 'smart');
     body.append('abi', $('raspAbi').value);
     body.append('do_run', 'true');
     body.append('wait_seconds', '6');
+    body.append('include_ssl', $('raspIncludeSsl') ? ($('raspIncludeSsl').checked ? 'true' : 'false') : 'true');
+    body.append('use_mcp', $('raspUseMcp') ? ($('raspUseMcp').checked ? 'true' : 'false') : 'true');
 
     jsonFetch('/rasp/auto', { method: 'POST', body }).then(({ data }) => {
       if (!data.success) {
@@ -875,6 +891,14 @@
       };
       clearFeedback();
       if (data.gate) renderGate(data.gate);
+      if (data.ssl_pinning && data.ssl_pinning.detected) {
+        showFeedback(
+          `SSL Pinning terdeteksi (${(data.ssl_pinning.indicators || []).join(', ') || data.ssl_pinning.count + ' hit'})` +
+          ` · bypass: ${(data.ssl_pinning.scripts || []).join(', ') || '-'}` +
+          ` · MCP: ${(data.mcp && data.mcp.engines || []).join(', ') || 'off'}`,
+          'info'
+        );
+      }
       if (data.run && data.run.success) renderRun(data.run);
       else if (data.run) showFeedback(data.run.error || 'Pipeline selesai tanpa run.', 'warning');
       if (data.verdict || data.ai) {

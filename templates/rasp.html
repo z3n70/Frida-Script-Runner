@@ -18,6 +18,18 @@
       <span class="badge {{ 'text-bg-success' if engines.ghidra else 'text-bg-secondary' }}" title="Ghidra MCP">
         <i class="bi bi-diagram-3"></i> Ghidra {{ 'ready' if engines.ghidra else 'off' }}
       </span>
+      <span class="badge {{ 'text-bg-success' if engines.craft else 'text-bg-secondary' }}" title="Craft Anything MCP">
+        <i class="bi bi-boxes"></i> Craft {{ 'ready' if engines.craft else 'off' }}
+      </span>
+      <span class="badge {{ 'text-bg-success' if engines.android_mcp else 'text-bg-secondary' }}" title="Android MCP (ADB UI automation)">
+        <i class="bi bi-android2"></i> Android MCP {{ 'ready' if engines.android_mcp else 'off' }}
+      </span>
+      <span class="badge {{ 'text-bg-success' if engines.lightpanda else 'text-bg-secondary' }}" title="Lightpanda MCP (headless browser)">
+        <i class="bi bi-lightning"></i> Lightpanda {{ 'ready' if engines.lightpanda else 'off' }}
+      </span>
+      <span class="badge {{ 'text-bg-success' if engines.chrome_devtools else 'text-bg-secondary' }}" title="Chrome DevTools MCP">
+        <i class="bi bi-window"></i> DevTools {{ 'ready' if engines.chrome_devtools else 'off' }}
+      </span>
       <button type="button" class="btn btn-sm btn-dark" id="raspAutoBtn" title="Scan, analyze, build, match and run without further clicks">
         <i class="bi bi-lightning-charge me-1"></i> Auto (full)
       </button>
@@ -105,6 +117,16 @@
                 </div>
               </div>
             </div>
+            <div class="d-flex flex-wrap gap-3 mt-2">
+              <div class="form-check">
+                <input class="form-check-input" type="checkbox" id="raspIncludeSsl" name="include_ssl" value="true" checked>
+                <label class="form-check-label small" for="raspIncludeSsl">Auto SSL Pinning</label>
+              </div>
+              <div class="form-check">
+                <input class="form-check-input" type="checkbox" id="raspUseMcp" name="use_mcp" value="true" checked>
+                <label class="form-check-label small" for="raspUseMcp" title="Craft Anything + Lightpanda evidence + Android MCP UI trigger">MCP enrichment</label>
+              </div>
+            </div>
 
             <button type="submit" class="btn btn-primary btn-sm w-100 mt-3" id="raspAnalyzeBtn">
               <i class="bi bi-shield-check"></i> Scan Layer RASP
@@ -137,8 +159,8 @@
     <div class="col-lg-7">
       <div class="card mb-3" id="raspStep3">
         <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
-          <h3 class="h6 mb-0"><i class="bi bi-cpu me-1"></i> 3. Analisis (REA / Ghidra)</h3>
-          <div class="d-flex gap-1">
+          <h3 class="h6 mb-0"><i class="bi bi-cpu me-1"></i> 3. Analisis (REA / Ghidra / Craft)</h3>
+          <div class="d-flex gap-1 flex-wrap">
             <button type="button" class="btn btn-sm btn-outline-secondary rasp-engine-btn" data-engine="native" title="Offline string scan">
               <i class="bi bi-hdd"></i> Native scan
             </button>
@@ -148,8 +170,14 @@
             <button type="button" class="btn btn-sm btn-outline-primary rasp-engine-btn" data-engine="ghidra" title="Ghidra MCP">
               <i class="bi bi-diagram-3"></i> Ghidra
             </button>
+            <button type="button" class="btn btn-sm btn-outline-primary rasp-engine-btn" data-engine="craft" title="Craft Anything MCP/CLI">
+              <i class="bi bi-boxes"></i> Craft
+            </button>
             <button type="button" class="btn btn-sm btn-outline-dark rasp-engine-btn" data-engine="both">
               <i class="bi bi-shuffle"></i> Both
+            </button>
+            <button type="button" class="btn btn-sm btn-outline-dark rasp-engine-btn" data-engine="smart" title="REA + Craft Anything">
+              <i class="bi bi-cpu"></i> Smart
             </button>
           </div>
         </div>

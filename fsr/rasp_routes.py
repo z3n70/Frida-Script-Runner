@@ -24,6 +24,14 @@ from werkzeug.utils import secure_filename
 
 from fsr.devices import there_is_adb_and_devices
 from fsr.llm_client import is_llm_configured, llm_chat
+from fsr import toolchain
+from fsr.mcp_flows import (
+    android_trigger_actions,
+    craft_native_analysis,
+    enrich_analysis,
+    engine_status as mcp_engine_status,
+    mcp_ready,
+)
 from fsr.state import (
     BASE_DIR,
     SCRIPTS_DIRECTORY,
@@ -39,8 +47,8 @@ RASP_DIR = os.path.join(BASE_DIR, "tmp", "rasp_analyses")
 TMP_DIR = os.path.join(BASE_DIR, "tmp")
 os.makedirs(RASP_DIR, exist_ok=True)
 
-NODE24_BIN = "/opt/homebrew/opt/node@24/bin"
-REA_ENTRY = "/opt/homebrew/lib/node_modules/rea-agents/scripts/rea.mjs"
+NODE24_BIN = os.path.dirname(toolchain.find_node()) if toolchain.find_node() else ""
+REA_ENTRY = toolchain.find_rea()[1]
 
 # indicator -> regex used to find the call site in smali
 RASP_INDICATORS = {
@@ -78,6 +86,14 @@ RASP_INDICATORS = {
         "dex/hash check": r"Ljava/security/MessageDigest;->|getClassLoader\(\)|DexClassLoader|CRC32",
         "apk path check": r"getPackageCodePath|getSourceDir|Landroid/content/pm/ApplicationInfo;->sourceDir|applicationInfo\.sourceDir",
     },
+    "SSL Pinning": {
+        "OkHttp CertificatePinner": r"Lokhttp3/CertificatePinner;|CertificatePinner\$Builder|CertificatePinner;->check",
+        "TrustKit": r"Lcom/datatheorem/trustkit/TrustKit;|TrustKit\.getInstance|pinningValidator",
+        "Conscrypt / Android TLS": r"Lorg/conscrypt/TrustManagerImpl;|TrustManagerImpl;->verifyChain",
+        "Network Security Config": r"network_security_config|pin-set|pinDigests|trustAnchors",
+        "TrustManager / HostnameVerifier": r"Ljavax/net/ssl/X509TrustManager;|checkServerTrusted|setHostnameVerifier|HostnameVerifier;|SSLContext;->init",
+        "Flutter / native TLS": r"ssl_crypto_x509_session_verify_cert_chain|libflutter\.so|SSL_CTX_set_custom_verify",
+    },
 }
 
 # third-party libraries that contain these APIs legitimately (not RASP)
@@ -108,6 +124,15 @@ LAYER_SCRIPT_MAP = {
     "Debugger": ["rasp-bypass.js"],
     "Emulator": ["rasp-bypass.js", "anti-emulator.js", "emulator-bypass.js", "emulator-framgia-bypass.js"],
     "Integrity / Signature": ["rasp-bypass.js"],
+    "SSL Pinning": [
+        "ssl-pinning-bypass.js",
+        "universal-android-ssl.js",
+        "android-pin-bypass.js",
+        "android-repinning.js",
+        "bypasssslnew.js",
+        "okhttp3.js",
+        "okhttp4.js",
+    ],
 }
 
 # which layer an indicator conceptually belongs to inside rasp-bypass.js
@@ -435,6 +460,7 @@ STRONG_INDICATORS = {
     "isDebuggerConnected", "waitingForDebugger",
     "goldfish/qemu props", "emulator files",
     "SafetyNet / Play Integrity", "installer check",
+    "OkHttp CertificatePinner", "TrustKit", "Network Security Config", "Flutter / native TLS",
 }
 
 
@@ -518,8 +544,8 @@ def _native_keyword_scan(libs):
 
 
 def _rea_bin():
-    node = os.path.join(NODE24_BIN, "node")
-    return node if os.path.exists(node) and os.path.exists(REA_ENTRY) else None
+    node, script = toolchain.find_rea()
+    return node if node and script else None
 
 
 def _rea_available():
@@ -528,12 +554,11 @@ def _rea_available():
 
 def _rea_call(args, timeout=180):
     """Run a rea CLI command, return (ok, parsed_json_or_raw, stderr)."""
-    node = _rea_bin()
-    if not node:
-        return False, None, "REA not installed (needs node@24 + rea-agents)"
-    env = dict(os.environ)
-    env["PATH"] = NODE24_BIN + os.pathsep + env.get("PATH", "")
-    cmd = [node, REA_ENTRY, *args]
+    node, script = toolchain.find_rea()
+    if not node or not script:
+        return False, None, "REA not installed (needs Node 22/24+ and rea-agents)"
+    env = toolchain.tool_env()
+    cmd = [node, script, *args]
     try:
         proc = subprocess.run(
             cmd, capture_output=True, text=True, timeout=timeout, cwd=BASE_DIR, env=env
@@ -667,7 +692,7 @@ def _ghidra_native_analysis(libs):
 # ---------------------------------------------------------------- stage 4: build bypass
 def _validate_js_syntax(code, label="bundle"):
     """Run node --check on generated JS so a broken bundle never reaches the device."""
-    node = _rea_bin()
+    node = _rea_bin() or toolchain.find_node()
     if not node:
         return True, "node unavailable - skipped syntax check"
     try:
@@ -968,6 +993,24 @@ def _ai_match(analysis, chosen, coverage, engine_notes):
         lines.append("Native analysis layers: " + ", ".join(sorted(engine_notes["native_layers"])))
     if analysis.get("native_libs"):
         lines.append("Native libraries: " + ", ".join(analysis["native_libs"]))
+    mcp_info = analysis.get("mcp") or {}
+    mcp_lines = []
+    craft = mcp_info.get("craft_anything") or {}
+    if craft.get("ok"):
+        craft_snips = (craft.get("evidence") or [])[:6]
+        if craft_snips:
+            mcp_lines.append("Craft Anything APK evidence: " + " | ".join(str(s)[:180] for s in craft_snips))
+    for layer, data in (mcp_info.get("layers") or {}).items():
+        ev = (data.get("evidence") or [])[:2]
+        if ev:
+            mcp_lines.append(f"Craft Anything layer {layer}: " + " | ".join(str(s)[:160] for s in ev))
+    lp = mcp_info.get("lightpanda") or {}
+    for page in (lp.get("pages") or [])[:2]:
+        if page.get("ok"):
+            mcp_lines.append(f"Lightpanda {page.get('url')}: links/structured data captured")
+    if mcp_lines:
+        lines.append("MCP / RE evidence:")
+        lines.extend("- " + l for l in mcp_lines)
     findings_md = "\n".join(lines)
 
     # summarize each script by its hook targets instead of shipping the whole body
@@ -1135,12 +1178,20 @@ def rasp_page():
         found = _available(names)
         if found:
             scripts[layer] = found
+    mcp_status = mcp_engine_status()
     return render_template(
         "rasp.html",
         script_groups=scripts,
         indicator_groups=RASP_INDICATORS,
         abis=NATIVE_ABIS,
-        engines={"rea": _rea_available(), "ghidra": _ghidra_available()},
+        engines={
+            "rea": _rea_available(),
+            "ghidra": _ghidra_available(),
+            "craft": mcp_status.get("craft_anything"),
+            "android_mcp": mcp_status.get("android_mcp"),
+            "chrome_devtools": mcp_status.get("chrome_devtools"),
+            "lightpanda": mcp_status.get("lightpanda"),
+        },
     )
 
 
@@ -1224,7 +1275,19 @@ def rasp_analyze():
             "native_libs": [os.path.basename(l) for l in libs],
             "created_at": time.time(),
         }
+        mcp_info = None
+        use_mcp = request.form.get("use_mcp", "false").lower() in ("true", "1", "yes")
+        if use_mcp:
+            mcp_info = enrich_analysis(analysis, timeout=120, use_mcp=True)
+            _merge_mcp_layers(analysis, mcp_info)
+            findings = analysis.get("findings") or findings
+            layers = analysis.get("layers") or layers
+            weak = analysis.get("weak_layers") or weak
+            analysis["findings"] = findings
+            analysis["layers"] = layers
+            analysis["weak_layers"] = weak
         _save_analysis(analysis)
+        ssl_findings = findings.get("SSL Pinning") or {}
 
         return jsonify(
             {
@@ -1239,7 +1302,17 @@ def rasp_analyze():
                 "recommended_scripts": _recommended_scripts(layers),
                 "native_libs": analysis["native_libs"],
                 "decoded_classes": _count_smali(decoded),
-                "engines": {"rea": _rea_available(), "ghidra": _ghidra_available()},
+                "ssl_pinning": {
+                    "detected": "SSL Pinning" in (layers or []),
+                    "count": ssl_findings.get("count", 0),
+                    "indicators": ssl_findings.get("indicators", []),
+                },
+                "mcp": None if mcp_info is None else {
+                    "used": bool(mcp_info.get("used")),
+                    "engines": mcp_info.get("engines") or [],
+                    "layers": sorted((mcp_info.get("layers") or {}).keys()),
+                },
+                "engines": {"rea": _rea_available(), "ghidra": _ghidra_available(), **mcp_engine_status()},
                 "preflight": _preflight(package_name or None),
             }
         )
@@ -1275,6 +1348,20 @@ def _do_native(analysis, engine="native", abi=None):
         result = _rea_native_analysis(libs)
     elif engine == "ghidra":
         result = _ghidra_native_analysis(libs)
+    elif engine in ("craft", "craft-anything"):
+        result = craft_native_analysis(libs)
+    elif engine in ("rea+craft", "smart"):
+        rea_res = _rea_native_analysis(libs)
+        craft_res = craft_native_analysis(libs)
+        merged = _merge_engine_layers(rea_res.get("layers"), craft_res.get("layers"))
+        result = {
+            "engine": engine,
+            "available": rea_res.get("available") or craft_res.get("available"),
+            "layers": merged,
+            "rea": rea_res,
+            "craft_anything": craft_res,
+            "notes": (rea_res.get("notes") or []) + (craft_res.get("notes") or []),
+        }
     elif engine == "both":
         rea_res = _rea_native_analysis(libs)
         ghidra_res = _ghidra_native_analysis(libs)
@@ -1286,6 +1373,30 @@ def _do_native(analysis, engine="native", abi=None):
             "rea": rea_res,
             "ghidra": ghidra_res,
             "notes": (rea_res.get("notes") or []) + (ghidra_res.get("notes") or []),
+        }
+    elif engine in ("all", "mcp"):
+        rea_res = _rea_native_analysis(libs)
+        ghidra_res = _ghidra_native_analysis(libs)
+        craft_res = craft_native_analysis(libs)
+        merged = _merge_engine_layers(
+            rea_res.get("layers"), ghidra_res.get("layers"), craft_res.get("layers")
+        )
+        result = {
+            "engine": engine,
+            "available": (
+                rea_res.get("available")
+                or ghidra_res.get("available")
+                or craft_res.get("available")
+            ),
+            "layers": merged,
+            "rea": rea_res,
+            "ghidra": ghidra_res,
+            "craft_anything": craft_res,
+            "notes": (
+                (rea_res.get("notes") or [])
+                + (ghidra_res.get("notes") or [])
+                + (craft_res.get("notes") or [])
+            ),
         }
     else:
         result = {
@@ -1309,6 +1420,34 @@ def _do_native(analysis, engine="native", abi=None):
         log_to_fsr_logs(f"[RASP] native analysis added layers: {', '.join(new_layers)}")
     _save_analysis(analysis)
     return result
+
+
+def _merge_mcp_layers(analysis, mcp_info):
+    """Fold Craft/Web evidence from enrich_analysis into the analysis layers."""
+    layers = mcp_info.get("layers") or {}
+    if not layers:
+        return []
+    findings = analysis.setdefault("findings", {})
+    for layer, data in layers.items():
+        entry = findings.setdefault(layer, {"count": 0, "indicators": set(), "files": [], "evidence": []})
+        if isinstance(entry.get("indicators"), list):
+            entry["indicators"] = set(entry["indicators"])
+        for ind in data.get("indicators") or []:
+            entry["indicators"].add(ind)
+        entry["indicators"] = sorted(entry["indicators"])
+        entry["count"] = max(entry.get("count", 0), len(entry.get("indicators") or []))
+        entry.setdefault("mcp_evidence", [])
+        for ev in data.get("evidence") or []:
+            if len(entry["mcp_evidence"]) < 8 and ev not in entry["mcp_evidence"]:
+                entry["mcp_evidence"].append(ev)
+        entry.setdefault("evidence", [])
+        entry.setdefault("files", [])
+        entry["score"] = max(entry.get("score", 0), _layer_score(layer, entry))
+    active, weak = _classify(findings)
+    old_layers = set(analysis.get("layers") or [])
+    analysis["layers"] = active
+    analysis["weak_layers"] = weak
+    return sorted(set(active) - old_layers)
 
 
 def _do_build(analysis, scripts):
@@ -1397,13 +1536,17 @@ def _self_verify(analysis, first_run, package, attempts=2, wait_seconds=6, trigg
     return best_run, steps
 
 
-def _run_pipeline(package=None, apk_path=None, engine="native", abi="arm64-v8a", scripts=None, do_run=True, wait_seconds=6, trigger=None):
-    """End-to-end RASP triage: acquire -> detect -> analyze -> bypass -> match -> run."""
+def _run_pipeline(package=None, apk_path=None, engine="native", abi="arm64-v8a", scripts=None, do_run=True, wait_seconds=6, trigger=None, include_ssl=True, use_mcp=True, web_targets=None):
+    """End-to-end RASP+SSL triage: acquire -> detect -> analyze -> bypass -> match -> run."""
     with _RUN_LOCK:
-        return _run_pipeline_locked(package, apk_path, engine, abi, scripts, do_run, wait_seconds, trigger=trigger)
+        return _run_pipeline_locked(
+            package, apk_path, engine, abi, scripts, do_run, wait_seconds,
+            trigger=trigger, include_ssl=include_ssl, use_mcp=use_mcp,
+            web_targets=web_targets,
+        )
 
 
-def _run_pipeline_locked(package=None, apk_path=None, engine="native", abi="arm64-v8a", scripts=None, do_run=True, wait_seconds=6, trigger=None):
+def _run_pipeline_locked(package=None, apk_path=None, engine="native", abi="arm64-v8a", scripts=None, do_run=True, wait_seconds=6, trigger=None, include_ssl=True, use_mcp=True, web_targets=None):
     """Pipeline body; caller holds `_RUN_LOCK`."""
     steps = []
 
@@ -1446,6 +1589,9 @@ def _run_pipeline_locked(package=None, apk_path=None, engine="native", abi="arm6
 
     findings = _scan_smali(decoded)
     active, weak = _classify(findings)
+    if not include_ssl:
+        active = [l for l in active if l != "SSL Pinning"]
+        weak = [l for l in weak if l != "SSL Pinning"]
     libs = _extract_native_libs(analysis_id, apk_copy, abi=abi)
     analysis = {
         "id": analysis_id,
@@ -1465,12 +1611,27 @@ def _run_pipeline_locked(package=None, apk_path=None, engine="native", abi="arm6
     _save_analysis(analysis)
     step("detect", "ok", layers=active, weak_layers=weak, classes=_count_smali(decoded))
 
-    # 3 analyze
+    # 3 analyze (REA / Ghidra / Craft native)
     if libs:
         native = _do_native(analysis, engine=engine, abi=abi)
         step("analyze", "ok", engine=engine, layers=list((native.get("layers") or {}).keys()), new=native.get("new_layers"))
     else:
         step("analyze", "skipped", reason="no native libraries")
+
+    # 3b MCP enrichment (Craft Anything APK evidence + optional Lightpanda web targets)
+    mcp_info = enrich_analysis(analysis, web_targets=web_targets, timeout=120, use_mcp=use_mcp)
+    added_mcp = _merge_mcp_layers(analysis, mcp_info) if use_mcp else []
+    step(
+        "mcp",
+        "ok" if mcp_info.get("used") else "skipped",
+        engines=mcp_info.get("engines") or [],
+        layers=added_mcp,
+        notes=mcp_info.get("notes") or [],
+    )
+    _save_analysis(analysis)
+
+    if not include_ssl:
+        analysis["layers"] = [l for l in (analysis.get("layers") or []) if l != "SSL Pinning"]
 
     # 4 build
     chosen = list(scripts or _pick_scripts(analysis))
@@ -1489,6 +1650,14 @@ def _run_pipeline_locked(package=None, apk_path=None, engine="native", abi="arm6
         gap=(matched.get("gap_script") or {}).get("name"),
     )
 
+    _, weak = _classify(analysis.get("findings") or {})
+    if not include_ssl:
+        weak = [l for l in weak if l != "SSL Pinning"]
+    ssl_findings = (analysis.get("findings") or {}).get("SSL Pinning") or {}
+    ssl_scripts = [
+        name for name in (built.get("scripts") or [])
+        if name in LAYER_SCRIPT_MAP.get("SSL Pinning", [])
+    ]
     result = {
         "success": True,
         "analysis_id": analysis_id,
@@ -1500,6 +1669,18 @@ def _run_pipeline_locked(package=None, apk_path=None, engine="native", abi="arm6
         "ai": matched.get("ai"),
         "degraded": bool(matched.get("degraded")),
         "gap_script": (matched.get("gap_script") or {}).get("name"),
+        "mcp": {
+            "used": bool(mcp_info.get("used")),
+            "engines": mcp_info.get("engines") or [],
+            "layers": sorted((mcp_info.get("layers") or {}).keys()),
+            "notes": mcp_info.get("notes") or [],
+        },
+        "ssl_pinning": {
+            "detected": "SSL Pinning" in (analysis.get("layers") or []),
+            "scripts": ssl_scripts,
+            "count": ssl_findings.get("count", 0),
+            "indicators": ssl_findings.get("indicators", []),
+        },
         "steps": steps,
     }
 
@@ -1550,6 +1731,16 @@ def _run_pipeline_locked(package=None, apk_path=None, engine="native", abi="arm6
 @app.route("/rasp/auto", methods=["POST"])
 def rasp_auto():
     """One-shot autonomous run. JSON body: package/apk upload, engine, abi, scripts, do_run."""
+    return _handle_rasp_auto(force_ssl=False)
+
+
+@app.route("/rasp/auto-ssl", methods=["POST"])
+def rasp_auto_ssl():
+    """One-shot RASP + auto SSL-pinning bypass (auto includes SSL Pinning layer + scripts)."""
+    return _handle_rasp_auto(force_ssl=True)
+
+
+def _handle_rasp_auto(force_ssl=False):
     try:
         payload = request.get_json(silent=True) or {}
         package = (payload.get("package") or request.form.get("package_name") or "").strip()
@@ -1567,6 +1758,20 @@ def rasp_auto():
                     trigger = parsed_trigger
             except Exception:
                 trigger = None
+        include_ssl_raw = payload.get("include_ssl", request.form.get("include_ssl", True))
+        include_ssl = force_ssl or str(include_ssl_raw).lower() not in ("false", "0", "no")
+        use_mcp_raw = payload.get("use_mcp", request.form.get("use_mcp", True))
+        use_mcp = str(use_mcp_raw).lower() not in ("false", "0", "no")
+        web_targets = payload.get("web_targets")
+        if web_targets is None and request.form.get("web_targets"):
+            try:
+                web_targets = json.loads(request.form.get("web_targets"))
+            except Exception:
+                web_targets = None
+        if isinstance(web_targets, str):
+            web_targets = [web_targets]
+        if not isinstance(web_targets, list):
+            web_targets = None
         apk_path = None
 
         if "apkFile" in request.files and request.files["apkFile"].filename:
@@ -1586,6 +1791,9 @@ def rasp_auto():
             do_run=do_run,
             wait_seconds=wait_seconds,
             trigger=trigger,
+            include_ssl=include_ssl,
+            use_mcp=use_mcp,
+            web_targets=web_targets,
         )
         status = 200 if result.get("success") else 500
         return jsonify(result), status
@@ -1758,7 +1966,25 @@ def rasp_native_analysis(analysis_id):
     payload = request.get_json(silent=True) or {}
     engine = (payload.get("engine") or "native").strip()
     abi = (payload.get("abi") or analysis.get("abi") or "arm64-v8a").strip()
-    return jsonify(_do_native(analysis, engine=engine, abi=abi))
+    result = _do_native(analysis, engine=engine, abi=abi)
+    if payload.get("use_mcp", True):
+        mcp_info = enrich_analysis(
+            analysis,
+            web_targets=payload.get("web_targets"),
+            timeout=int(payload.get("timeout") or 120),
+            use_mcp=True,
+        )
+        added = _merge_mcp_layers(analysis, mcp_info)
+        _save_analysis(analysis)
+        result["mcp"] = {
+            "used": bool(mcp_info.get("used")),
+            "engines": mcp_info.get("engines") or [],
+            "layers": sorted((mcp_info.get("layers") or {}).keys()),
+            "added_layers": added,
+            "notes": mcp_info.get("notes") or [],
+        }
+        result["new_layers"] = sorted(set(result.get("new_layers") or []) | set(added))
+    return jsonify(result)
 
 
 def _merge_engine_layers(*layer_maps):
@@ -1768,7 +1994,7 @@ def _merge_engine_layers(*layer_maps):
             entry = merged.setdefault(layer, {"indicators": set(), "sources": []})
             for ind in data.get("indicators") or []:
                 entry["indicators"].add(ind)
-            for src in ("rea", "ghidra"):
+            for src in ("rea", "ghidra", "craft"):
                 if src not in entry["sources"]:
                     entry["sources"].append(src)
     for layer, entry in merged.items():
@@ -2109,16 +2335,39 @@ def _adb_shell_raw(serial, command, timeout=8):
         return ""
 
 def _run_trigger(serial, trigger):
-    """Run an optional UI trigger while the bypassed app is alive (tap/swipe/key/text)."""
+    """Run an optional UI trigger while the bypassed app is alive (tap/swipe/key/text).
+
+    When Android MCP is enabled, selector-based triggers (``click_text``,
+    ``click_resource_id``, ``press``, ``type``, ``wait_for_text``, ``snapshot``)
+    are dispatched to the Android MCP server (with an ADB fallback where one
+    exists). ``tap``/``swipe``/``keyevent``/``text`` stay on the fast ADB path.
+    """
     if not serial or not isinstance(trigger, dict):
         return None
+    mcp_action = (trigger.get("action") or "").strip().lower()
+    has_steps = isinstance(trigger.get("steps"), list)
+    if mcp_ready("android-mcp") and (has_steps or mcp_action in (
+        "click_text", "click_selector", "click_resource_id", "click_description",
+        "press", "wait_for_text", "snapshot", "ui_dump", "type_mcp",
+    )):
+        mcp_result = android_trigger_actions(trigger)
+        if mcp_result is not None:
+            return {"via": "android-mcp", "results": mcp_result}
+
+    if has_steps:
+        out = []
+        for step in trigger["steps"]:
+            if isinstance(step, dict):
+                out.append(_run_trigger(serial, step))
+        return {"via": "adb", "results": out}
+
     try:
         delay = float(trigger.get("delay") or 0)
     except Exception:
         delay = 0.0
     if delay > 0:
         time.sleep(min(delay, 5.0))
-    action = (trigger.get("action") or "").lower()
+    action = mcp_action
     if action == "tap":
         return _adb_shell_raw(serial, f"input tap {int(trigger.get('x') or 0)} {int(trigger.get('y') or 0)}")
     if action == "swipe":
@@ -2134,6 +2383,11 @@ def _run_trigger(serial, trigger):
         text = str(trigger.get("text") or "")[:80].replace(" ", "%s")
         text = re.sub(r"[^A-Za-z0-9_.\-%s]", "", text)
         return _adb_shell_raw(serial, f"input text {text}") if text else None
+    if action == "type_mcp":
+        # explicit Android MCP typing fallback when MCP is enabled
+        mcp_result = android_trigger_actions(trigger)
+        if mcp_result is not None:
+            return {"via": "android-mcp", "results": mcp_result}
     return None
 
 def _post_launch_verify(serial, package):
@@ -2215,15 +2469,16 @@ def _execute_bundle(analysis, package, include_gaps=True, wait_seconds=6, post_c
             captured = []
             trigger_at = time.time() + min(2.0, max(0.6, wait_seconds * 0.35))
             triggered = False
+            trigger_result = None
             while time.time() < deadline:
                 time.sleep(0.25)
                 _absorb_output(captured, list(state.rasp_output_buffer or []))
                 if trigger and not triggered and time.time() >= trigger_at:
                     triggered = True
                     try:
-                        _run_trigger(serial, trigger)
-                    except Exception:
-                        pass
+                        trigger_result = _run_trigger(serial, trigger)
+                    except Exception as exc:
+                        trigger_result = {"error": str(exc)}
                 if captured and state.process is not None and state.process.poll() is not None:
                     break
             _absorb_output(captured, list(state.rasp_output_buffer or []))
@@ -2247,6 +2502,7 @@ def _execute_bundle(analysis, package, include_gaps=True, wait_seconds=6, post_c
         "early_output": early,
         "report": report,
         "post_launch": post if post.get("checked") else None,
+        "trigger": trigger_result,
         "at": time.time(),
     }
     analysis.setdefault("history", [])
@@ -2269,6 +2525,7 @@ def _execute_bundle(analysis, package, include_gaps=True, wait_seconds=6, post_c
         "early_output": early,
         "report": report,
         "post_launch": post if post.get("checked") else None,
+        "trigger": trigger_result,
         "gate": _gate_verdict(analysis, gate_run, package),
         "message": "RASP bundle executed; output captured and the device was released",
     }
@@ -2465,6 +2722,10 @@ def agent_tool_rasp_pipeline(args):
     scripts = args.get("scripts") if isinstance(args.get("scripts"), list) else None
     do_run = bool(args.get("do_run", True))
     wait = max(3, min(20, int(args.get("wait_seconds", 6))))
+    include_ssl = bool(args.get("include_ssl", True))
+    use_mcp = bool(args.get("use_mcp", True))
+    trigger = args.get("trigger") if isinstance(args.get("trigger"), dict) else None
+    web_targets = args.get("web_targets") if isinstance(args.get("web_targets"), list) else None
     result = _run_pipeline(
         package=package,
         engine=engine,
@@ -2472,6 +2733,10 @@ def agent_tool_rasp_pipeline(args):
         scripts=scripts,
         do_run=do_run,
         wait_seconds=wait,
+        trigger=trigger,
+        include_ssl=include_ssl,
+        use_mcp=use_mcp,
+        web_targets=web_targets,
     )
     # keep the agent payload small; the UI has the full record
     run = result.get("run") or {}
@@ -2510,15 +2775,36 @@ def agent_tool_rasp_analysis(args):
     }
 
 
+def agent_tool_auto_ssl_bypass(args):
+    """Autonomous RASP + SSL-pinning bypass (auto includes SSL layer + MCP evidence)."""
+    merged = dict(args or {})
+    merged["include_ssl"] = True
+    merged.setdefault("use_mcp", True)
+    merged.setdefault("engine", "rea")
+    return agent_tool_rasp_pipeline(merged)
+
+
 RASP_AGENT_TOOLS = {
     "run_rasp_pipeline": {
         "fn": agent_tool_rasp_pipeline,
         "desc": (
-            "Autonomous RASP triage: pull APK, detect RASP layers in smali, analyze native .so, "
-            "build a crash-safe bypass bundle, AI-match the hooks against the detected layers, "
-            "then run it on the device and report the console output. "
-            'Args: {"package": "com.example.app", "engine": "native|rea|ghidra|both", '
-            '"abi": "arm64-v8a", "scripts": ["root_bypass.js"], "do_run": true, "wait_seconds": 6}'
+            "Autonomous RASP + SSL-pinning triage: pull APK, detect RASP/SSL-pinning layers in smali, "
+            "analyze native .so (native|rea|ghidra|craft|both|all|smart), enrich with MCP evidence, "
+            "build a crash-safe bypass bundle, AI-match the hooks against detected layers, "
+            "then run it on the device (optionally driving UI via Android MCP trigger) and report output. "
+            'Args: {"package": "com.example.app", "engine": "rea|ghidra|craft|both|all|smart", '
+            '"abi": "arm64-v8a", "scripts": ["rasp-bypass.js"], "include_ssl": true, "use_mcp": true, '
+            '"do_run": true, "wait_seconds": 6, "trigger": {"steps": [{"action": "click_text", "text": "Login"}]}, '
+            '"web_targets": ["https://api.example.com"]}'
+        ),
+    },
+    "auto_ssl_bypass": {
+        "fn": agent_tool_auto_ssl_bypass,
+        "desc": (
+            "One-shot auto bypass for RASP + SSL Pinning. Forces include_ssl=true so SSL Pinning scripts "
+            "(ssl-pinning-bypass.js/universal-android-ssl.js) are selected, adds MCP evidence, runs on device "
+            'and verifies the gate. Args: {"package": "com.example.app", "engine": "rea", "use_mcp": true, '
+            '"do_run": true, "trigger": {"steps": [...]}}'
         ),
     },
     "read_rasp_analysis": {
