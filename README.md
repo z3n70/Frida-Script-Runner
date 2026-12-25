@@ -186,8 +186,11 @@ auto-detected and enabled when their binaries are present.
   when RootBeer is present, `SystemProperties` only spoofs known keys,
   Runtime.exec/ProcessBuilder only replace root-probe commands, optional app
   check methods with scalar returns are hooked when found in smali evidence),
-  and it never hooks native libc in the dynamic script. Static
-  `rasp-bypass.js` remains a manual fallback.
+  and it never hooks native libc in the dynamic script. SSL Pinning is also
+  handled by the dynamic plan (OkHttp/TrustKit/Conscrypt/WebView/app
+  TrustManager hooks matching the detected indicators) without replacing
+  `SSLContext.init` TrustManagers. Static `rasp-bypass.js` /
+  `ssl-pinning-bypass.js` remain manual fallbacks.
   If verification fails, `_self_verify` tries: minimal dynamic plan (baseline
   hooks only) → reversed order → single-script isolation → fresh AI match.
 - **Auto (full)** / `POST /rasp/auto` and `POST /rasp/auto-ssl` accept:
@@ -198,7 +201,7 @@ auto-detected and enabled when their binaries are present.
 - Pipeline stages: acquire APK → smali scan (RASP + SSL) → native analysis
   (`rea` / `ghidra` / `craft` / `both` / `smart` / `all`) → Craft Anything MCP
   evidence merge → dynamic hook plan + build crash-safe bundle
-  (`dynamic` + `ssl-pinning-bypass.js`) → AI match + gap hooks → run on device
+  (`dynamic`, covering RASP + SSL layers) → AI match + gap hooks → run on device
   via Android MCP trigger → verify `RASP-BYPASS` gate.
 - Pentest Agent: new preset **RASP + SSL Pinning Auto** (`rasp_ssl_auto`) and
   agent tools `run_rasp_pipeline` / `auto_ssl_bypass` / `list_mcp_tools` /

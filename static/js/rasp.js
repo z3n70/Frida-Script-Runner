@@ -517,8 +517,7 @@
     const layers = state.layers || [];
     const rec = new Set();
     if (useDynamic()) {
-      // Dynamic hook plan covers the RASP layers; keep SSL Pinning dedicated script.
-      if (layers.includes('SSL Pinning')) rec.add('ssl-pinning-bypass.js');
+      // Dynamic hook plan covers all detected layers (including SSL Pinning).
     } else {
       layers.forEach((layer) => {
         (state.scripts[layer] || []).forEach((s) => rec.add(s));

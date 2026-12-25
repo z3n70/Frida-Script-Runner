@@ -20,6 +20,7 @@ SUPPORTED_LAYERS = (
     "Debugger",
     "Emulator",
     "Integrity / Signature",
+    "SSL Pinning",
 )
 
 ROOT_PROPS = {
@@ -423,6 +424,120 @@ _INTEGRITY_SIGNATURES_JS = """
     });
 """
 
+_SSL_WEBVIEW_JS = """
+    safeMany(['SSL Pinning'], 'WebViewClient.onReceivedSslError proceed', function () {
+        var WVC = Java.use('android.webkit.WebViewClient');
+        hookAll(WVC.onReceivedSslError, function (view, handler, error) {
+            try { handler.proceed(); hit('SSL Pinning', 'WebView SSL error proceeded'); } catch (e) { /* ignore */ }
+        });
+    });
+"""
+
+_SSL_TRUSTMANAGER_JS = """
+    safeMany(['SSL Pinning'], 'conscrypt.TrustManagerImpl.verifyChain', function () {
+        var classes = ['com.android.org.conscrypt.TrustManagerImpl', 'org.conscrypt.TrustManagerImpl'];
+        var installed = false;
+        for (var i = 0; i < classes.length; i++) {
+            try {
+                var TM = Java.use(classes[i]);
+                var overloads = TM.verifyChain.overloads || [];
+                var applied = 0;
+                overloads.forEach(function (over) {
+                    if (over.argumentTypes && over.argumentTypes.length < 4) return;
+                    try {
+                        over.implementation = function () {
+                            try { hit('SSL Pinning', 'TrustManagerImpl.verifyChain bypassed'); } catch (e) { /* ignore */ }
+                            return arguments[0];
+                        };
+                        applied += 1;
+                    } catch (e) { /* overload not hookable */ }
+                });
+                if (applied) installed = true;
+            } catch (e) { /* try next */ }
+        }
+        if (!installed) throw new Error('TrustManagerImpl.verifyChain not hookable');
+    });
+"""
+
+_SSL_OKHTTP_JS = """
+    safeMany(['SSL Pinning'], 'OkHttp CertificatePinner.check no-op', function () {
+        var hooked = false;
+        try {
+            var Pinner = Java.use('okhttp3.CertificatePinner');
+            hookAll(Pinner.check, function () {
+                try { hit('SSL Pinning', 'CertificatePinner.check(' + arguments[0] + ')'); } catch (e) { /* ignore */ }
+            });
+            hooked = true;
+        } catch (e) { /* okhttp3 absent */ }
+        try {
+            var Legacy = Java.use('com.squareup.okhttp.CertificatePinner');
+            hookAll(Legacy.check, function () {
+                try { hit('SSL Pinning', 'legacy CertificatePinner.check(' + arguments[0] + ')'); } catch (e) { /* ignore */ }
+            });
+            hooked = true;
+        } catch (e) { /* legacy absent */ }
+        if (!hooked) throw new Error('CertificatePinner not found');
+    });
+"""
+
+_SSL_TRUSTKIT_JS = """
+    safeMany(['SSL Pinning'], 'TrustKit hostname/pinning bypass', function () {
+        var OkHostnameVerifier = Java.use('com.datatheorem.android.trustkit.pinning.OkHostnameVerifier');
+        hookAll(OkHostnameVerifier.verify, function () {
+            try { hit('SSL Pinning', 'TrustKit OkHostnameVerifier.verify(' + arguments[0] + ')'); } catch (e) { /* ignore */ }
+            return true;
+        });
+        try {
+            var PinningTrustManager = Java.use('com.datatheorem.android.trustkit.pinning.PinningTrustManager');
+            hookAll(PinningTrustManager.checkServerTrusted, function () {
+                hit('SSL Pinning', 'TrustKit PinningTrustManager.checkServerTrusted');
+            });
+        } catch (e) { /* optional */ }
+    });
+"""
+
+_SSL_HOSTNAME_JS = """
+    safeMany(['SSL Pinning'], 'OkHostnameVerifier.verify -> true', function () {
+        var hooked = false;
+        var names = [
+            'okhttp3.internal.tls.OkHostnameVerifier',
+            'com.android.okhttp.internal.tls.OkHostnameVerifier'
+        ];
+        for (var i = 0; i < names.length; i++) {
+            try {
+                var Cls = Java.use(names[i]);
+                hookAll(Cls.verify, function () {
+                    try { hit('SSL Pinning', 'HostnameVerifier.verify(' + arguments[0] + ')'); } catch (e) { /* ignore */ }
+                    return true;
+                });
+                hooked = true;
+            } catch (e) { /* try next */ }
+        }
+        if (!hooked) throw new Error('OkHostnameVerifier not found');
+    });
+"""
+
+_SSL_NATIVE_JS = """
+    safeMany(['SSL Pinning'], 'native SSL_get_verify_result -> 0', function () {
+        var addr = Module.findExportByName(null, 'SSL_get_verify_result');
+        if (!addr) throw new Error('SSL_get_verify_result not found');
+        Interceptor.attach(addr, {
+            onLeave: function (retval) {
+                try { retval.replace(ptr(0)); hit('SSL Pinning', 'SSL_get_verify_result -> 0'); } catch (e) { /* ignore */ }
+            }
+        });
+    });
+    safeMany(['SSL Pinning'], 'native ssl_crypto_x509_session_verify_cert_chain -> 1', function () {
+        var addr = Module.findExportByName(null, 'ssl_crypto_x509_session_verify_cert_chain');
+        if (!addr) throw new Error('ssl_crypto_x509_session_verify_cert_chain not found');
+        Interceptor.attach(addr, {
+            onLeave: function (retval) {
+                try { retval.replace(ptr(1)); hit('SSL Pinning', 'session_verify_cert_chain -> 1'); } catch (e) { /* ignore */ }
+            }
+        });
+    });
+"""
+
 _APP_CHECKS_JS = """
     (function () {
         var targets = @@TARGETS@@;
@@ -459,10 +574,7 @@ _APP_CHECKS_JS = """
 
 _FOOTER = """
 function startDynamic() {
-    if (typeof Java === 'undefined' || !Java.available) {
-        console.log('[RASP-BUNDLE] dynamic hooks skipped: Java unavailable');
-        return;
-    }
+    var Java = globalThis.Java;
     var done = false;
     var attempt = 0;
     function run() {
@@ -470,6 +582,11 @@ function startDynamic() {
         done = true;
         MODULES_HERE
         console.log('[RASP-BUNDLE] dynamic hooks installed for ' + @@LAYERS_JSON@@.join(', '));
+    }
+    if (!Java || !Java.available || !Java.perform) {
+        console.log('[RASP-BUNDLE] Java unavailable - running native-only modules');
+        run();
+        return;
     }
     function retry() {
         if (done) return;
@@ -496,7 +613,7 @@ setImmediate(startDynamic);
 
 _APP_METHOD_NAME_RE = re.compile(
     r"(root|tamper|frida|hook|debug|emulat|integrity|signature|verify|check.?sign|secure|"
-    r"jail|magisk|busybox|rootbeer|detect|attest|safetynet|cloak|sandbox|bypass|pin)",
+    r"jail|magisk|busybox|rootbeer|detect|attest|safetynet|cloak|sandbox|bypass|pin|trust)",
     re.I,
 )
 _EXCLUDED_CHECK_PREFIXES = (
@@ -507,6 +624,45 @@ _EXCLUDED_CHECK_PREFIXES = (
 _SMALI_INVOKE_RE = re.compile(
     r"invoke-\w+(?:/\w+)?\s+\{[^}]*\},\s*L([A-Za-z0-9_$/]+);->([A-Za-z0-9_$<>]+)\(([^)]*)\)(Z|I|B|S|V)"
 )
+
+
+def _extract_ssl_trustmanager_methods(analysis):
+    """Find app-defined X509TrustManager checkServerTrusted/checkClientTrusted methods."""
+    findings = (analysis.get("findings") or {}).get("SSL Pinning") or {}
+    decoded = analysis.get("decoded_dir") or ""
+    if not decoded or not os.path.isdir(decoded):
+        return []
+    targets = []
+    seen = set()
+    for rel in list(findings.get("files") or [])[:24]:
+        path = os.path.join(decoded, rel)
+        if not os.path.isfile(path):
+            continue
+        try:
+            with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+                content = fh.read(200000)
+        except OSError:
+            continue
+        if "checkServerTrusted" not in content and "checkClientTrusted" not in content:
+            continue
+        cls_match = re.search(r"\.class\s+[^\n]*L([A-Za-z0-9_$/]+);", content)
+        if not cls_match:
+            continue
+        cls_path = cls_match.group(1)
+        if cls_path.startswith(_EXCLUDED_CHECK_PREFIXES):
+            continue
+        cls = cls_path.replace("/", ".")
+        for method in ("checkServerTrusted", "checkClientTrusted"):
+            if not re.search(r"\.method\s+[^\n]*\b" + method + r"\([^)]*\)V", content):
+                continue
+            key = (cls, method)
+            if key in seen:
+                continue
+            seen.add(key)
+            targets.append([cls, method, "V", "SSL Pinning"])
+            if len(targets) >= 12:
+                return targets
+    return targets
 
 
 def _extract_app_check_targets(analysis, layer):
@@ -627,10 +783,41 @@ def build_hook_plan(analysis, mode="default"):
                 "Return SIGNATURE_MATCH (0) for app signature checks.",
             )
 
+    # --- SSL pinning modules (only hooks matching the detected indicators) ---
+    ssl = "SSL Pinning" in lset
+    ssl_inds = inds.get("SSL Pinning", set())
+    if ssl:
+        okhttp = _has_any(ssl_inds, ("OkHttp", "CertificatePinner"))
+        trustkit = _has_any(ssl_inds, ("TrustKit",))
+        tm = _has_any(ssl_inds, ("TrustManager", "Conscrypt", "HostnameVerifier", "Network Security Config", "Custom SSL"))
+        webview = _has_any(ssl_inds, ("Network Security Config",))
+        hostname = _has_any(ssl_inds, ("HostnameVerifier",))
+        native_tls = _has_any(ssl_inds, ("Flutter / native TLS",))
+        # always install both safe Java baselines so the SSL layer has evidence
+        # even when the app uses a custom TLS stack (the other module skips).
+        add("ssl_okhttp", ["SSL Pinning"], "OkHttp CertificatePinner.check no-op",
+            "No-op CertificatePinner.check (okhttp3 and legacy) when present.")
+        add("ssl_trustmanager", ["SSL Pinning"], "conscrypt.TrustManagerImpl.verifyChain bypass",
+            "Return the untrusted chain from TrustManagerImpl.verifyChain.")
+        if trustkit:
+            add("ssl_trustkit", ["SSL Pinning"], "TrustKit hostname/pinning bypass",
+                "Force TrustKit OkHostnameVerifier.verify -> true and skip PinningTrustManager.")
+        if webview and not minimal:
+            add("ssl_webview", ["SSL Pinning"], "WebViewClient.onReceivedSslError proceed",
+                "Call handler.proceed() on WebView SSL errors.")
+        if hostname and not minimal:
+            add("ssl_hostname", ["SSL Pinning"], "OkHostnameVerifier.verify -> true",
+                "Force OkHttp hostname verification to true.")
+        if native_tls and not minimal:
+            add("ssl_native", ["SSL Pinning"], "native libssl verify bypass",
+                "Hook SSL_get_verify_result / ssl_crypto_x509_session_verify_cert_chain if exported.")
+
     if not minimal:
         check_targets = []
         for layer in layers:
             check_targets.extend(_extract_app_check_targets(analysis, layer))
+        ssl_tm_targets = _extract_ssl_trustmanager_methods(analysis) if ssl else []
+        check_targets.extend(ssl_tm_targets)
         if check_targets:
             check_layers = []
             for target in check_targets:
@@ -726,7 +913,7 @@ def _js_block(module_id, layers, targets=None):
     if not layers:
         return ""
     primary = layers[0]
-    if module_id == "app_checks":
+    if module_id in ("app_checks", "ssl_app_trust"):
         return (
             _APP_CHECKS_JS
             .replace("@@TARGETS@@", json.dumps(targets or []))
@@ -761,6 +948,12 @@ def _js_block(module_id, layers, targets=None):
         "emulator_build": _EMULATOR_BUILD_JS,
         "integrity_installer": _INTEGRITY_INSTALLER_JS,
         "integrity_signatures": _INTEGRITY_SIGNATURES_JS,
+        "ssl_okhttp": _SSL_OKHTTP_JS,
+        "ssl_trustkit": _SSL_TRUSTKIT_JS,
+        "ssl_trustmanager": _SSL_TRUSTMANAGER_JS,
+        "ssl_webview": _SSL_WEBVIEW_JS,
+        "ssl_hostname": _SSL_HOSTNAME_JS,
+        "ssl_native": _SSL_NATIVE_JS,
     }
     block = simple.get(module_id, "")
     return (

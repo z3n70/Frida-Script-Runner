@@ -77,8 +77,10 @@ function installJavaHooks() {
         var Client = Java.use('okhttp3.OkHttpClient');
         hookAll(Client, 'setCertificatePinner', function (pinner) {
             hit('OkHttpClient.setCertificatePinner');
-            return this;
         });
+    });
+
+    install('okhttp3.OkHttpClient$Builder.certificatePinner', function () {
         var Builder = Java.use('okhttp3.OkHttpClient$Builder');
         hookAll(Builder, 'certificatePinner', function (pinner) {
             hit('OkHttpClient$Builder.certificatePinner');
@@ -98,7 +100,6 @@ function installJavaHooks() {
         var LegacyClient = Java.use('com.squareup.okhttp.OkHttpClient');
         hookAll(LegacyClient, 'setCertificatePinner', function () {
             hit('legacy OkHttpClient.setCertificatePinner');
-            return this;
         });
     });
 
@@ -121,18 +122,24 @@ function installJavaHooks() {
             'com.android.org.conscrypt.TrustManagerImpl',
             'org.conscrypt.TrustManagerImpl',
         ];
-        var installed = false;
+        var applied = 0;
         for (var i = 0; i < names.length; i++) {
             try {
                 var TrustManagerImpl = Java.use(names[i]);
-                hookAll(TrustManagerImpl, 'verifyChain', function () {
-                    try { hit('TrustManagerImpl.verifyChain(' + arguments[2] + ')'); } catch (e) { /* ignore */ }
-                    return arguments[0];
+                var overloads = TrustManagerImpl.verifyChain.overloads || [];
+                overloads.forEach(function (over) {
+                    if (over.argumentTypes && over.argumentTypes.length < 4) return;
+                    try {
+                        over.implementation = function () {
+                            try { hit('TrustManagerImpl.verifyChain(' + arguments[2] + ')'); } catch (e) { /* ignore */ }
+                            return arguments[0];
+                        };
+                        applied += 1;
+                    } catch (e) { /* overload not hookable */ }
                 });
-                installed = true;
             } catch (e) { /* try next class name */ }
         }
-        if (!installed) throw new Error('TrustManagerImpl not found');
+        if (!applied) throw new Error('TrustManagerImpl.verifyChain not hookable');
     });
 
     install('conscrypt.OpenSSLSocketImpl.verifyCertificateChain', function () {
@@ -142,34 +149,10 @@ function installJavaHooks() {
         });
     });
 
-    /* ---- javax.net.ssl.SSLContext / permissive TrustManager ---- */
-    install('SSLContext.init permissive TrustManager', function () {
-        var X509TrustManager = Java.use('javax.net.ssl.X509TrustManager');
-        var TrustManager = Java.registerClass({
-            name: 'dev.fsr.PermissiveTrustManager',
-            implements: [X509TrustManager],
-            methods: {
-                checkClientTrusted: function () {},
-                checkServerTrusted: function () { hit('PermissiveTrustManager.checkServerTrusted'); },
-                getAcceptedIssuers: function () { return []; },
-            },
-        });
-        var TrustManagers = Java.array('javax.net.ssl.TrustManager', [TrustManager.$new()]);
-        var SSLContext = Java.use('javax.net.ssl.SSLContext');
-        var overloads = SSLContext.init.overloads || [];
-        var applied = 0;
-        for (var i = 0; i < overloads.length; i++) {
-            (function (overload) {
-                if (overload.argumentTypes.length !== 3) return;
-                overload.implementation = function (keyManagers, trustManagers, secureRandom) {
-                    hit('SSLContext.init replaced TrustManager');
-                    return overload.call(this, keyManagers, TrustManagers, secureRandom);
-                };
-                applied += 1;
-            })(overloads[i]);
-        }
-        if (!applied) throw new Error('SSLContext.init overload not found');
-    });
+    /* NOTE: deliberately no SSLContext.init/registerClass replacement here.
+     * Replacing the TrustManager during init crashed/terminated several apps
+     * (custom TLS stacks, mTLS, Conscrypt); okhttp/TrustKit/Conscrypt hooks below
+     * are enough without touching SSLContext initialization. */
 
     /* ---- Android WebView SSL errors ---- */
     install('WebViewClient.onReceivedSslError', function () {

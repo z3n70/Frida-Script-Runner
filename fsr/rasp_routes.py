@@ -410,17 +410,12 @@ def _pick_scripts(analysis):
         covered = set()
         for mod in plan["modules"]:
             covered.update(mod.get("layers") or [])
-        uncovered = [l for l in layers if l in SUPPORTED_LAYERS and l not in covered]
+        uncovered = [l for l in layers if l not in covered]
         if uncovered:
             recommended = _recommended_scripts(uncovered)
             for names in recommended.values():
                 if names and names[0] not in chosen:
                     chosen.append(names[0])
-        # SSL Pinning is separate from dynamic RASP modules
-        if "SSL Pinning" in layers:
-            ssl = _recommended_scripts(["SSL Pinning"]).get("SSL Pinning") or []
-            if ssl and ssl[0] not in chosen:
-                chosen.append(ssl[0])
         return chosen
     recommended = _recommended_scripts(layers)
     chosen = []
@@ -1638,10 +1633,7 @@ def _self_verify(analysis, first_run, package, attempts=2, wait_seconds=6, trigg
         dyn.get("script_name") and dyn.get("script_name") in scripts
     )
     if not has_dynamic and analysis.get("layers"):
-        ssl_keep = [n for n in scripts if n == "ssl-pinning-bypass.js"]
-        if "SSL Pinning" in (analysis.get("layers") or []) and "ssl-pinning-bypass.js" not in ssl_keep:
-            ssl_keep.append("ssl-pinning-bypass.js")
-        cand = [DYNAMIC_SCRIPT] + ssl_keep
+        cand = [DYNAMIC_SCRIPT]
         built = _do_build(analysis, cand, dynamic_mode="default")
         if built.get("success"):
             run = _execute_bundle(analysis, package, include_gaps=True, wait_seconds=wait_seconds,
@@ -1659,10 +1651,7 @@ def _self_verify(analysis, first_run, package, attempts=2, wait_seconds=6, trigg
     # 0b) minimal dynamic bundle: baseline hooks only (drops optional hooks)
     original_mode = dyn.get("mode") or "default"
     if original_mode != "minimal" and (DYNAMIC_SCRIPT in scripts or not scripts):
-        minimal_scripts = [n for n in scripts if n not in (DYNAMIC_SCRIPT, UNIVERSAL_SCRIPT)]
-        if "SSL Pinning" in (analysis.get("layers") or []) and "ssl-pinning-bypass.js" not in minimal_scripts:
-            minimal_scripts.append("ssl-pinning-bypass.js")
-        minimal_scripts = [DYNAMIC_SCRIPT] + minimal_scripts
+        minimal_scripts = [DYNAMIC_SCRIPT]
         built = _do_build(analysis, minimal_scripts, dynamic_mode="minimal")
         if built.get("success"):
             run = _execute_bundle(analysis, package, include_gaps=True, wait_seconds=wait_seconds,
@@ -1850,6 +1839,8 @@ def _run_pipeline_locked(package=None, apk_path=None, engine="native", abi="arm6
         name for name in (built.get("scripts") or [])
         if name in LAYER_SCRIPT_MAP.get("SSL Pinning", [])
     ]
+    if any("SSL Pinning" in (m.get("layers") or []) for m in ((analysis.get("dynamic") or {}).get("modules") or [])):
+        ssl_scripts = ["dynamic"] + ssl_scripts
     result = {
         "success": True,
         "analysis_id": analysis_id,
