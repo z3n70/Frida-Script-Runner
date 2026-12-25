@@ -678,6 +678,45 @@ _SSL_NATIVE_JS = """
     });
 """
 
+_NATIVE_PATHS_JS = r"""
+    safeMany(@@LAYERS@@, 'native libc root/frida path filter', function () {
+        if (typeof Interceptor === 'undefined') throw new Error('native API unavailable');
+        var HIDE = /(^|\/)(su|busybox|magisk|supersu|superuser|frida|linjector|qemu_pipe|goldfish|qemud|genymotion|xposed|lsposed|substrate)(\/|$)|system\/(app|bin|xbin)\/(Superuser\.apk|su|daemonsu)|frida/i;
+        var SAFE = Memory.allocUtf8String('/nonexistent-fsr-hidden');
+        var hooked = 0;
+        function guard(name, idx) {
+            var addr = findExport(name);
+            if (!addr) return false;
+            try {
+                Interceptor.attach(addr, {
+                    onEnter: function (args) {
+                        try {
+                            var p = args[idx];
+                            if (!p || p.isNull()) return;
+                            var path = p.readCString() || '';
+                            if (path && HIDE.test(path)) {
+                                args[idx] = SAFE;
+                                hit(@@PRIMARY_LAYER@@, 'native ' + name + ' HIDDEN: ' + path);
+                            }
+                        } catch (e) { /* ignore */ }
+                    }
+                });
+                return true;
+            } catch (e) { return false; }
+        }
+        if (guard('fopen', 0)) hooked++;
+        if (guard('open', 0)) hooked++;
+        if (guard('openat', 1)) hooked++;
+        if (guard('access', 0)) hooked++;
+        if (guard('faccessat', 1)) hooked++;
+        if (guard('stat', 0)) hooked++;
+        if (guard('lstat', 0)) hooked++;
+        if (guard('fstatat', 1)) hooked++;
+        if (guard('opendir', 0)) hooked++;
+        if (!hooked) throw new Error('no libc path symbols found');
+    });
+"""
+
 _NATIVE_EXIT_GUARD_JS = """
     safeMany(@@LAYERS@@, 'native _exit/exit/kill/abort guard', function () {
         if (typeof Interceptor === 'undefined' || typeof NativeCallback === 'undefined') {
@@ -732,6 +771,66 @@ _NATIVE_EXIT_GUARD_JS = """
         if (guardSignal('raise', 0)) applied++;
         if (guardSignal('tgkill', 2)) applied++;
         if (guardSignal('tkill', 1)) applied++;
+        // Direct libc syscall() guard: exit/exit_group/kill/tkill/tgkill and
+        // root/frida file probes issued through syscall(SYS_...) are rewritten.
+        try {
+            var arch = (typeof Process !== 'undefined' && Process.arch) ? Process.arch : 'arm64';
+            var MAPS = {
+                arm64: { exit: 93, exit_group: 94, kill: 129, tkill: 130, tgkill: 131,
+                    rt_sigqueueinfo: 138, rt_tgsigqueueinfo: 240, openat: 56,
+                    faccessat: 48, newfstatat: 79, readlinkat: 78, statx: 291, getpid: 172 },
+                x64: { exit: 60, exit_group: 231, kill: 62, tkill: 200, tgkill: 234,
+                    rt_sigqueueinfo: 129, rt_tgsigqueueinfo: 297, openat: 257,
+                    faccessat: 269, newfstatat: 262, readlinkat: 267, statx: 332,
+                    open: 2, access: 21, stat: 4, lstat: 6, readlink: 89, getpid: 39 },
+                arm: { exit: 1, exit_group: 248, kill: 37, tkill: 238, tgkill: 268,
+                    rt_sigqueueinfo: 178, rt_tgsigqueueinfo: 304, openat: 322,
+                    faccessat: 334, newfstatat: 327, getpid: 20 }
+            };
+            var nr = MAPS[arch] || MAPS.arm64;
+            var SYSCALL = findExport('syscall');
+            if (SYSCALL) {
+                var hidePath = new RegExp('(^|/)(su|busybox|magisk|supersu|superuser|frida|linjector|qemu_pipe|goldfish|qemud|genymotion|xposed|lsposed|substrate)(/|$)|system/(app|bin|xbin)/(Superuser|su|daemonsu)|frida', 'i');
+                var neg2 = Process.pointerSize === 8 ? ptr('0xfffffffffffffffe') : ptr('0xfffffffe');
+                var readPath = function (p) {
+                    try { if (!p || p.isNull()) return ''; return p.readCString() || ''; } catch (e) { return ''; }
+                };
+                Interceptor.attach(SYSCALL, {
+                    onEnter: function (args) {
+                        this.blockedKind = '';
+                        try {
+                            var num = args[0].toInt32();
+                            if (num === nr.exit || num === nr.exit_group || num === nr.kill ||
+                                num === nr.tkill || num === nr.tgkill ||
+                                num === nr.rt_sigqueueinfo || num === nr.rt_tgsigqueueinfo) {
+                                this.blockedKind = 'exit';
+                                hit(@@PRIMARY_LAYER@@, 'native syscall #' + num + ' blocked ' + stack());
+                                args[0] = ptr(nr.getpid);
+                                return;
+                            }
+                            var path = '';
+                            if (num === nr.openat || num === nr.faccessat || num === nr.newfstatat ||
+                                num === nr.readlinkat || num === nr.statx) {
+                                path = readPath(args[2]);
+                            } else if (num === nr.open || num === nr.access || num === nr.stat ||
+                                       num === nr.lstat || num === nr.readlink) {
+                                path = readPath(args[1]);
+                            }
+                            if (path && hidePath.test(path)) {
+                                this.blockedKind = 'path';
+                                hit(@@PRIMARY_LAYER@@, 'native syscall path hidden: ' + path);
+                                args[0] = ptr(nr.getpid);
+                            }
+                        } catch (e) { /* ignore */ }
+                    },
+                    onLeave: function (retval) {
+                        if (!this.blockedKind) return;
+                        try { retval.replace(this.blockedKind === 'path' ? neg2 : ptr(0)); } catch (e) { /* ignore */ }
+                    }
+                });
+                applied++;
+            }
+        } catch (e) { /* syscall wrapper unavailable */ }
         if (!applied) throw new Error('no exit symbols found');
     });
 """
@@ -1077,6 +1176,12 @@ def build_hook_plan(analysis, mode="default"):
             "File.exists path filter",
             "Hide root/hook artifact paths only when the app checks them via File.exists.",
         )
+        add(
+            "native_paths",
+            [l for l in ("Root / Tamper", "Hooking / Instrumentation") if l in lset],
+            "native libc root/frida path filter",
+            "Redirect libc open/openat/access/stat/fopen probes of root/frida paths to a non-existent path only.",
+        )
     if root or emu:
         add(
             "system_props",
@@ -1309,6 +1414,7 @@ def _js_block(module_id, layers, targets=None):
         "emulator_build": _EMULATOR_BUILD_JS,
         "integrity_installer": _INTEGRITY_INSTALLER_JS,
         "integrity_signatures": _INTEGRITY_SIGNATURES_JS,
+        "native_paths": _NATIVE_PATHS_JS,
         "exit_guard": _EXIT_GUARD_JS,
         "native_exit_guard": _NATIVE_EXIT_GUARD_JS,
         "ssl_okhttp": _SSL_OKHTTP_JS,

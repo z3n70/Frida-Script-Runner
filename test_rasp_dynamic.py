@@ -35,12 +35,15 @@ class DynamicHookPlanTest(unittest.TestCase):
         self.assertNotIn("debug_flags", ids)
         self.assertNotIn("integrity_installer", ids)
         self.assertNotIn("class_hide", ids)
-        # native libc file/string hooks are never part of the dynamic script
-        self.assertNotIn("fopen", js)
+        # native hooks are limited to targeted path redirects + exit/syscall guard
+        self.assertIn("fopen", js)
         self.assertNotIn("strstr", js)
+        self.assertIn("native libc root/frida path filter", js)
         self.assertIn("native _exit/exit/kill/abort guard", js)
+        self.assertIn("native syscall #", js)
         self.assertIn("Runtime.exec getprop", js)
         self.assertIn("ro.boot.selinux", js)
+        self.assertIn("native_paths", ids)
         self.assertIn("exit_guard", ids)
         self.assertIn("native_exit_guard", ids)
         self.assertIn("System.exit", js)
