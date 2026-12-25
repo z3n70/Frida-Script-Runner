@@ -142,6 +142,7 @@
     const targets = deep.targets || [];
     const nsc = deep.network_security_config || {};
     const engines = deep.engines || [];
+    const dp = deep.dexprotector || {};
     const escList = (arr, cls) => (arr || []).slice(0, 8).map((x) => `<span class="badge ${cls || 'text-bg-dark'} font-monospace fw-normal">${esc(x)}</span>`).join('') || '<span class="text-muted">-</span>';
 
     const rt = [];
@@ -179,6 +180,21 @@
     const notes = (deep.notes || []).slice(0, 8)
       .map((n) => `<div class="small text-muted">• ${esc(n)}</div>`).join('');
 
+    const dpHtml = (dp.detected || dp.ran) ? `
+      <div class="rasp-deep-card">
+        <div class="rasp-deep-card-title"><i class="bi bi-box-seam"></i> DexProtector</div>
+        <div class="rasp-deep-list">
+          ${dp.detected ? '<span class="badge text-bg-warning">terdeteksi</span>' : '<span class="badge text-bg-secondary">tidak terdeteksi</span>'}
+          ${dp.ran ? (dp.ok ? '<span class="badge text-bg-success">unpacked</span>' : '<span class="badge text-bg-danger">unpack gagal</span>')
+            : (dp.detected ? '<span class="badge text-bg-secondary">belum di-unpack</span>' : '')}
+          ${dp.key_source ? `<span class="small text-muted">key ${esc(dp.key_source)}</span>` : ''}
+        </div>
+        ${(dp.markers || []).length ? `<div class="small text-muted mt-1">marker: ${esc((dp.markers || []).slice(0, 4).join(', '))}</div>` : ''}
+        ${(dp.decrypted_dex || []).length ? `<div class="small mt-1">${dp.decrypted_dex.length} decrypted DEX · ${esc(String(dp.resolved_strings_total || 0))} string</div>` : ''}
+        ${(dp.strings_samples || []).length ? `<div class="rasp-deep-list mt-1">${(dp.strings_samples || []).slice(0, 5).map((x) => `<span class="badge text-bg-dark fw-normal">${esc(x)}</span>`).join('')}</div>` : ''}
+        ${dp.error ? `<div class="small text-danger mt-1">${esc(dp.error)}</div>` : ''}
+      </div>` : '';
+
     box.innerHTML = `
       <div class="rasp-deep-head">
         <i class="bi bi-diagram-3"></i> Deep analysis
@@ -203,6 +219,7 @@
           <div class="rasp-deep-card-title"><i class="bi bi-file-binary"></i> REA DEX scan</div>
           ${dexBits}
         </div>
+        ${dpHtml}
       </div>
       <div class="rasp-deep-card">
         <div class="rasp-deep-card-title"><i class="bi bi-crosshair"></i> Confirmed hook targets</div>

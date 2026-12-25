@@ -448,14 +448,78 @@ def _is_upload_path(path):
         return False
 
 
-def _pull_apk(package_name, serial):
-    from sslpindetect import SSLPinDetector
+def _pull_apk_set(package_name, serial):
+    """Pull base + split APKs for analysis; returns local paths with base first."""
+    from fsr import dex_protect
 
     safe_pkg = re.sub(r"[^a-zA-Z0-9_.-]", "_", package_name)
     os.makedirs(UPLOAD_FOLDER, exist_ok=True)
+    dest = os.path.join(BASE_DIR, UPLOAD_FOLDER, f"{safe_pkg}_rasp_splits")
+    try:
+        paths = dex_protect.pull_package_apks(package_name, serial, dest_dir=dest)
+        if paths:
+            return paths
+    except Exception as exc:
+        log_to_fsr_logs(f"[RASP] split pull failed ({exc}); falling back to base APK")
     target = os.path.join(BASE_DIR, UPLOAD_FOLDER, f"{safe_pkg}_rasp.apk")
-    detector = SSLPinDetector()
-    return detector.download_apk_from_package(package_name, serial, target)
+    path = None
+    try:
+        from sslpindetect import SSLPinDetector
+
+        detector = SSLPinDetector()
+        path = detector.download_apk_from_package(package_name, serial, target)
+    except Exception as exc:
+        log_to_fsr_logs(f"[RASP] base APK pull failed: {exc}")
+    return [path] if path else []
+
+
+def _pull_apk(package_name, serial):
+    paths = _pull_apk_set(package_name, serial)
+    if not paths:
+        raise RuntimeError("could not pull APK for " + package_name)
+    return paths[0]
+
+
+def _stage_apk_set(apk_paths, adir):
+    """Copy base + split APKs into the analysis dir; returns (base_copy, splits)."""
+    apk_paths = [p for p in (apk_paths or []) if p and os.path.exists(p)]
+    if not apk_paths:
+        return None, []
+    base_src = apk_paths[0]
+    apk_copy = os.path.join(adir, os.path.basename(base_src))
+    try:
+        if os.path.abspath(base_src) != os.path.abspath(apk_copy):
+            shutil.copy2(base_src, apk_copy)
+    except Exception:
+        apk_copy = base_src
+    split_copies = []
+    for src in apk_paths[1:]:
+        dst = os.path.join(adir, os.path.basename(src))
+        try:
+            if os.path.abspath(src) != os.path.abspath(dst):
+                if not (os.path.exists(dst) and os.path.getsize(dst) == os.path.getsize(src)):
+                    shutil.copy2(src, dst)
+            else:
+                dst = src
+        except Exception:
+            dst = src
+        if dst != apk_copy and dst not in split_copies:
+            split_copies.append(dst)
+    return apk_copy, split_copies
+
+
+def _cleanup_pulled_sources(apk_paths, base_copy, split_copies):
+    keep = set(split_copies or [])
+    for src in apk_paths or []:
+        if not src or not os.path.exists(src):
+            continue
+        if src == base_copy or src in keep:
+            continue
+        if _is_upload_path(src):
+            try:
+                os.remove(src)
+            except OSError:
+                pass
 
 
 def _decode_apk(apk_path, out_dir, verbose=False):
@@ -568,30 +632,38 @@ def _classify(findings):
     return sorted(active), sorted(weak)
 
 
-def _extract_native_libs(analysis_id, apk_path, abi=None):
+def _extract_native_libs(analysis_id, apk_path, abi=None, extra_apks=None):
     """Unzip lib/<abi>/*.so for analysis; returns list of extracted paths."""
     import zipfile
 
-    if not apk_path or not os.path.exists(apk_path):
+    apk_paths = []
+    for p in [apk_path] + list(extra_apks or []):
+        if p and os.path.exists(p) and p not in apk_paths:
+            apk_paths.append(p)
+    if not apk_paths:
         return []
     dest = os.path.join(_artifact_dir(analysis_id), "libs")
     extracted = []
-    try:
-        with zipfile.ZipFile(apk_path) as zf:
-            for member in zf.namelist():
-                if not member.startswith("lib/") or not member.endswith(".so"):
-                    continue
-                parts = member.split("/")
-                if len(parts) != 3:
-                    continue
-                if abi and parts[1] != abi:
-                    continue
-                if parts[1] not in NATIVE_ABIS:
-                    continue
-                zf.extract(member, dest)
-                extracted.append(os.path.join(dest, *parts))
-    except Exception as exc:
-        log_to_fsr_logs(f"[RASP] native lib extraction failed: {exc}")
+    for source in apk_paths:
+        try:
+            with zipfile.ZipFile(source) as zf:
+                for member in zf.namelist():
+                    if not member.startswith("lib/") or not member.endswith(".so"):
+                        continue
+                    parts = member.split("/")
+                    if len(parts) != 3:
+                        continue
+                    if abi and parts[1] != abi:
+                        continue
+                    if parts[1] not in NATIVE_ABIS:
+                        continue
+                    target = os.path.join(dest, *parts)
+                    if not os.path.exists(target):
+                        zf.extract(member, dest)
+                    if target not in extracted:
+                        extracted.append(target)
+        except Exception as exc:
+            log_to_fsr_logs(f"[RASP] native lib extraction failed: {exc}")
     return extracted
 
 
@@ -1362,6 +1434,7 @@ def rasp_analyze():
         adir = _analysis_dir(analysis_id)
         decoded = _decode_dir(analysis_id)
         apk_path = None
+        apk_paths = []
         downloaded = False
 
         if package_name:
@@ -1369,7 +1442,10 @@ def rasp_analyze():
             if not serial:
                 return jsonify({"success": False, "error": "No Android device connected"}), 400
             log_to_fsr_logs(f"[RASP] Pulling {package_name} from {serial}")
-            apk_path = _pull_apk(package_name, serial)
+            apk_paths = _pull_apk_set(package_name, serial)
+            if not apk_paths:
+                return jsonify({"success": False, "error": "Failed to pull APK from device"}), 400
+            apk_path = apk_paths[0]
             downloaded = True
         else:
             if "apkFile" not in request.files or not request.files["apkFile"].filename:
@@ -1378,31 +1454,33 @@ def rasp_analyze():
             if not f.filename.endswith(".apk"):
                 return jsonify({"success": False, "error": "Only .apk files are supported"}), 400
             apk_path = _save_upload(f)
+            apk_paths = [apk_path]
             # the upload name is not the app id: run needs the real package to attach
             package_name = _package_from_apk(apk_path) or ""
 
         log_to_fsr_logs(f"[RASP] Decoding {apk_path}")
         _decode_apk(apk_path, decoded, verbose=verbose)
 
-        # keep a copy inside the analysis dir so later stages don't depend on the upload
-        apk_copy = os.path.join(adir, os.path.basename(apk_path))
-        try:
-            shutil.copy2(apk_path, apk_copy)
-        except Exception:
-            apk_copy = apk_path
+        # keep base + split copies inside the analysis dir for later stages
+        apk_copy, split_copies = _stage_apk_set(apk_paths, adir)
         if (downloaded or _is_upload_path(apk_path)) and os.path.exists(apk_path) and apk_copy != apk_path:
             os.remove(apk_path)
+        _cleanup_pulled_sources(apk_paths, apk_copy, split_copies)
 
         findings = _scan_smali(decoded)
         active, weak = _classify(findings)
         layers = active
-        libs = _extract_native_libs(analysis_id, apk_copy, abi=abi)
+        libs = _extract_native_libs(
+            analysis_id, apk_copy, abi=abi, extra_apks=split_copies
+        )
 
         analysis = {
             "id": analysis_id,
             "target": package_name or os.path.basename(apk_path),
             "package": package_name or None,
             "apk_path": apk_copy,
+            "apk_paths": [apk_copy] + split_copies,
+            "split_apks": split_copies,
             "abi": abi,
             "decoded_dir": decoded,
             "findings": findings,
@@ -1474,21 +1552,26 @@ def _count_smali(decoded_dir):
 
 
 # ---------------------------------------------------------------- autonomous pipeline
-def _apk_abis(apk_path):
-    """Return ABIs that actually contain .so files inside the APK."""
+def _apk_abis(apk_path, extra_apks=None):
+    """Return ABIs that actually contain .so files inside the APK (set)."""
     import zipfile
 
-    if not apk_path or not os.path.exists(apk_path):
+    apk_paths = []
+    for p in [apk_path] + list(extra_apks or []):
+        if p and os.path.exists(p) and p not in apk_paths:
+            apk_paths.append(p)
+    if not apk_paths:
         return []
     abis = set()
-    try:
-        with zipfile.ZipFile(apk_path) as zf:
-            for member in zf.namelist():
-                parts = member.split("/")
-                if len(parts) >= 3 and parts[0] == "lib" and member.endswith(".so"):
-                    abis.add(parts[1])
-    except Exception:
-        return []
+    for source in apk_paths:
+        try:
+            with zipfile.ZipFile(source) as zf:
+                for member in zf.namelist():
+                    parts = member.split("/")
+                    if len(parts) >= 3 and parts[0] == "lib" and member.endswith(".so"):
+                        abis.add(parts[1])
+        except Exception:
+            continue
     ordered = [a for a in NATIVE_ABIS if a in abis]
     ordered.extend(sorted(abis - set(NATIVE_ABIS)))
     return ordered
@@ -1701,14 +1784,18 @@ def _do_native(analysis, engine="native", abi=None):
     requested_abi = (abi or analysis.get("abi") or "arm64-v8a").strip()
     abi = requested_abi
     apk_path = analysis.get("apk_path")
-    available_abis = _apk_abis(apk_path)
-    libs = _extract_native_libs(analysis["id"], apk_path, abi=abi)
+    apk_paths = list(analysis.get("apk_paths") or [])
+    extra_apks = [p for p in apk_paths if p and p != apk_path]
+    available_abis = _apk_abis(apk_path, extra_apks=extra_apks)
+    libs = _extract_native_libs(analysis["id"], apk_path, abi=abi, extra_apks=extra_apks)
     notes = []
     if not libs and available_abis:
         for candidate in available_abis:
             if candidate == abi:
                 continue
-            libs = _extract_native_libs(analysis["id"], apk_path, abi=candidate)
+            libs = _extract_native_libs(
+                analysis["id"], apk_path, abi=candidate, extra_apks=extra_apks
+            )
             if libs:
                 abi = candidate
                 notes.append(
@@ -2099,13 +2186,19 @@ def _run_pipeline_locked(package=None, apk_path=None, engine="native", abi="arm6
     adir = _analysis_dir(analysis_id)
     decoded = _decode_dir(analysis_id)
     downloaded = False
+    apk_paths = []
     try:
         if package:
             serial = _device_serial_for(package)
             if not serial:
                 return {"success": False, "error": "No Android device connected", "steps": steps}
-            apk_path = _pull_apk(package, serial)
+            apk_paths = _pull_apk_set(package, serial)
+            if not apk_paths:
+                return {"success": False, "error": "Failed to pull APK from device", "steps": steps}
+            apk_path = apk_paths[0]
             downloaded = True
+        elif apk_path:
+            apk_paths = [apk_path]
         if not apk_path or not os.path.exists(apk_path):
             return {"success": False, "error": "APK not available", "steps": steps}
         _decode_apk(apk_path, decoded)
@@ -2113,13 +2206,10 @@ def _run_pipeline_locked(package=None, apk_path=None, engine="native", abi="arm6
         step("detect", "failed", error=str(exc))
         return {"success": False, "error": str(exc), "steps": steps}
 
-    apk_copy = os.path.join(adir, os.path.basename(apk_path))
-    try:
-        shutil.copy2(apk_path, apk_copy)
-    except Exception:
-        apk_copy = apk_path
+    apk_copy, split_copies = _stage_apk_set(apk_paths, adir)
     if (downloaded or _is_upload_path(apk_path)) and os.path.exists(apk_path) and apk_copy != apk_path:
         os.remove(apk_path)
+    _cleanup_pulled_sources(apk_paths, apk_copy, split_copies)
 
     if not package:
         package = _package_from_apk(apk_copy) or ""
@@ -2129,12 +2219,16 @@ def _run_pipeline_locked(package=None, apk_path=None, engine="native", abi="arm6
     if not include_ssl:
         active = [l for l in active if l != "SSL Pinning"]
         weak = [l for l in weak if l != "SSL Pinning"]
-    libs = _extract_native_libs(analysis_id, apk_copy, abi=abi)
+    libs = _extract_native_libs(
+        analysis_id, apk_copy, abi=abi, extra_apks=split_copies
+    )
     analysis = {
         "id": analysis_id,
         "target": package or os.path.basename(apk_copy),
         "package": package or None,
         "apk_path": apk_copy,
+        "apk_paths": [apk_copy] + split_copies,
+        "split_apks": split_copies,
         "abi": abi,
         "decoded_dir": decoded,
         "findings": findings,
@@ -2457,6 +2551,7 @@ def _list_analyses():
                     "stopped_at": session.get("stopped_at"),
                 },
                 "last_capture": data.get("last_capture") if isinstance(data.get("last_capture"), dict) else None,
+                "dexprotector": data.get("dexprotector") or ((data.get("deep") or {}).get("dexprotector")),
             }
         )
     items.sort(key=lambda i: i.get("created_at") or 0, reverse=True)

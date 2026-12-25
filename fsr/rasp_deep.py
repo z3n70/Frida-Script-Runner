@@ -26,7 +26,7 @@ import subprocess
 import time
 import zipfile
 
-from fsr import toolchain
+from fsr import dex_protect, toolchain
 from fsr.mcp_flows import _indicator_matches, _run_craft_cli
 from fsr.state import BASE_DIR, get_ghidra_server_url
 
@@ -447,9 +447,13 @@ def _normalize_target(t, source=None):
 # --------------------------------------------------------------------------- APK / decoded artifacts
 
 def _inspect_apk(analysis):
-    apk = analysis.get("apk_path")
+    paths = []
+    for p in [analysis.get("apk_path")] + list(analysis.get("apk_paths") or []):
+        if p and p not in paths and os.path.isfile(p):
+            paths.append(p)
     info = {
-        "apk": bool(apk and os.path.exists(apk)),
+        "apk": bool(paths),
+        "apk_paths": paths,
         "dex_files": [],
         "native_abis": [],
         "native_libs": {},
@@ -458,24 +462,29 @@ def _inspect_apk(analysis):
         "xml_candidates": [],
         "entries": 0,
     }
-    if not info["apk"]:
+    if not paths:
         return info
     try:
-        with zipfile.ZipFile(apk) as zf:
-            names = zf.namelist()
+        names = []
+        for apk_path in paths:
+            with zipfile.ZipFile(apk_path) as zf:
+                names.extend(zf.namelist())
     except Exception:
         return info
     info["entries"] = len(names)
     for name in names:
         if re.fullmatch(r"classes\d*\.dex", name):
-            info["dex_files"].append(name)
+            if name not in info["dex_files"]:
+                info["dex_files"].append(name)
         elif name.startswith("lib/") and name.endswith(".so"):
             parts = name.split("/")
             if len(parts) == 3:
                 abi, lib = parts[1], parts[2]
                 if abi not in info["native_abis"]:
                     info["native_abis"].append(abi)
-                info["native_libs"].setdefault(abi, []).append(lib)
+                libs = info["native_libs"].setdefault(abi, [])
+                if lib not in libs:
+                    libs.append(lib)
                 if lib == "libflutter.so":
                     info["flutter"] = True
         elif name == "assets/index.android.bundle" or name.endswith("libhermes.so") or name.endswith("libreactnativejni.so"):
@@ -483,7 +492,8 @@ def _inspect_apk(analysis):
         elif name.startswith("res/xml/") and name.endswith(".xml"):
             base = os.path.basename(name).lower()
             if any(k in base for k in ("network", "security", "cert", "pin", "trust", "ssl", "config")):
-                info["xml_candidates"].append(name)
+                if name not in info["xml_candidates"]:
+                    info["xml_candidates"].append(name)
     info["dex_files"].sort(key=lambda n: (n != "classes.dex", len(n), n))
     info["native_abis"].sort()
     return info
@@ -669,12 +679,19 @@ def _extract_dex(analysis, apk, dex_names, max_files=8):
     return out
 
 
-def _fallback_dex_scan(analysis, apk_info, layers):
+def _fallback_dex_scan(analysis, apk_info, layers, extra_dex_paths=None):
     """Pure-Python DEX string fallback when REA is not installed."""
     apk = analysis.get("apk_path")
-    if not apk or not os.path.exists(apk) or not apk_info.get("dex_files"):
+    dex_paths = []
+    for p in list(extra_dex_paths or []):
+        if p and os.path.isfile(p) and p not in dex_paths:
+            dex_paths.append(p)
+    if apk and os.path.exists(apk) and apk_info.get("dex_files"):
+        for p in _extract_dex(analysis, apk, apk_info["dex_files"]):
+            if p not in dex_paths:
+                dex_paths.append(p)
+    if not dex_paths:
         return 0
-    dex_paths = _extract_dex(analysis, apk, apk_info["dex_files"])
     indicators = _indicators()
     scanned = 0
     seen = set()
@@ -699,7 +716,8 @@ def _fallback_dex_scan(analysis, apk_info, layers):
     return scanned
 
 
-def _rea_deep(analysis, apk_info, layers, timeout=180, scan_budget=32 * 1024 * 1024):
+def _rea_deep(analysis, apk_info, layers, timeout=180, scan_budget=32 * 1024 * 1024,
+              extra_dex_paths=None):
     result = {
         "available": bool(toolchain.find_rea()[0] and toolchain.find_rea()[1]),
         "engines": [],
@@ -710,7 +728,7 @@ def _rea_deep(analysis, apk_info, layers, timeout=180, scan_budget=32 * 1024 * 1
     }
     if not result["available"]:
         result["notes"].append("REA not installed on this host; using Python DEX string fallback")
-        scanned = _fallback_dex_scan(analysis, apk_info, layers)
+        scanned = _fallback_dex_scan(analysis, apk_info, layers, extra_dex_paths=extra_dex_paths)
         result["dex"]["scanned_bytes"] = scanned
         result["dex"]["files"] = list(apk_info.get("dex_files") or [])
         if scanned:
@@ -747,9 +765,16 @@ def _rea_deep(analysis, apk_info, layers, timeout=180, scan_budget=32 * 1024 * 1
             result["notes"].append(f"REA identify-flutter-build unavailable: {str(err)[:180]}")
 
     # 2) DEX string scan through REA (paged for large multidex APKs).
+    # DexProtector-decrypted DEX files are scanned first so real app strings
+    # are covered even when the public stub is small.
     dex_paths = []
+    for p in list(extra_dex_paths or []):
+        if p and os.path.isfile(p) and p not in dex_paths:
+            dex_paths.append(p)
     if apk and os.path.exists(apk) and apk_info.get("dex_files"):
-        dex_paths = _extract_dex(analysis, apk, apk_info["dex_files"])
+        for p in _extract_dex(analysis, apk, apk_info["dex_files"]):
+            if p not in dex_paths:
+                dex_paths.append(p)
     scanned = 0
     seen_hits = set()
     all_strings_matched = {}
@@ -902,7 +927,7 @@ def _craft_method_show(apk, class_name, method_name, timeout=45):
     return data.get("result") or {}, ""
 
 
-def _craft_deep(analysis, layers, targets, timeout=180):
+def _craft_deep(analysis, layers, targets, timeout=180, extra_dex_paths=None):
     result = {
         "available": bool(toolchain.find_craft_cli()),
         "engines": [],
@@ -911,6 +936,7 @@ def _craft_deep(analysis, layers, targets, timeout=180):
         "graph": None,
         "class_matches": {},
         "target_evidence": [],
+        "extra_dex_scanned": [],
     }
     if not result["available"]:
         result["notes"].append("Craft Anything CLI not installed")
@@ -971,21 +997,47 @@ def _craft_deep(analysis, layers, targets, timeout=180):
         result["notes"].append(f"Craft android-app-graph-build failed: {str(err)[:180]}")
 
     # 3) Class discovery: one paged inventory, then strict local filtering.
+    # DexProtector-decrypted DEX files are inventoried first so their real
+    # classes win over any duplicate stub class descriptors.
     candidates = []
     seen_cls = set()
+    inventory = []          # (source_path, class_item)
     manifest_dex = (result.get("manifest") or {}).get("dex") or []
     has_readable_dex = any(int(d.get("classes") or 0) > 0 for d in manifest_dex if isinstance(d, dict))
-    all_classes = []
+    base_classes = []
+    base_err = ""
     if not result.get("manifest") or has_readable_dex:
-        all_classes, cls_total, cls_err = _craft_all_classes(
+        base_classes, base_total, base_err = _craft_all_classes(
             apk, max_classes=60000, timeout=min(timeout, 120)
         )
     else:
-        cls_total, cls_err = None, "no readable classes*.dex in manifest/dex inventory"
-    inventory_listed = (not cls_err) and (cls_total is not None or bool(all_classes))
-    pkg = str((result.get("manifest") or {}).get("package") or "")
-    inventory_items = list(all_classes)
-    if not candidates and not inventory_listed:
+        base_err = "no readable classes*.dex in manifest/dex inventory"
+    base_inventory_listed = (not base_err) and (base_total is not None or bool(base_classes))
+
+    extra_paths = []
+    for p in list(extra_dex_paths or []):
+        if p and os.path.isfile(p) and p not in extra_paths:
+            extra_paths.append(p)
+    extra_total_classes = 0
+    for dex_path in extra_paths:
+        classes, total, derr = _craft_all_classes(
+            dex_path, max_classes=60000, timeout=min(timeout, 120)
+        )
+        if classes:
+            inventory.extend((dex_path, item) for item in classes)
+            extra_total_classes += len(classes)
+            result["extra_dex_scanned"].append(os.path.basename(dex_path))
+        elif derr:
+            result["notes"].append(
+                f"Craft inventory {os.path.basename(dex_path)} failed: {str(derr)[:140]}"
+            )
+    if extra_paths:
+        result["notes"].append(
+            f"Craft DexProtector inventory: {extra_total_classes} classes from "
+            f"{len(extra_paths)} decrypted DEX"
+        )
+    inventory.extend((apk, item) for item in base_classes)
+    if not inventory and not base_inventory_listed:
         # Fallback path: query-based search when the full inventory failed.
         for query in _CANDIDATE_QUERIES:
             classes, _total, cerr = _craft_classes(
@@ -993,9 +1045,10 @@ def _craft_deep(analysis, layers, targets, timeout=180):
             )
             if cerr:
                 continue
-            inventory_items.extend(classes)
+            inventory.extend((apk, item) for item in classes)
+    pkg = str((result.get("manifest") or {}).get("package") or "")
     scored = []
-    for item in inventory_items:
+    for source_path, item in inventory:
         if isinstance(item, dict):
             name = item.get("name") or item.get("descriptor") or ""
             desc = item.get("descriptor") or ""
@@ -1027,34 +1080,38 @@ def _craft_deep(analysis, layers, targets, timeout=180):
                 score += pts
         if pkg and name.startswith(pkg + "."):
             score += 6
-        scored.append((score, name, layer))
+        if source_path != apk:
+            score += 4
+        scored.append((score, name, layer, source_path))
     scored.sort(key=lambda x: (-x[0], x[1]))
-    selected = [s for s in scored if s[0] >= 5][:14]
+    selected = [s for s in scored if s[0] >= 5][:18]
     if len(selected) < 8:
-        selected = scored[:14]
-    for _score, name, layer in selected:
-        candidates.append({"name": name, "layer": layer, "query": ""})
+        selected = scored[:18]
+    for _score, name, layer, source_path in selected:
+        candidates.append({"name": name, "layer": layer, "query": "", "path": source_path})
     result["class_matches"] = {
         c["name"]: (c["layer"] or "Security") for c in candidates
     }
     if candidates:
+        total_classes = len(base_classes) + extra_total_classes
         result["notes"].append(
             f"Craft classes-find: {len(candidates)} candidate security class(es) "
             + (
-                f"selected from {len(all_classes)} classes"
-                if all_classes else "from targeted queries"
+                f"selected from {total_classes} classes"
+                if total_classes else "from targeted queries"
             )
         )
 
     # 4) class-show: confirm methods + scalar return types; collect targets.
     confirmed = []
     confirmed_seen = set()
+    class_path = {c["name"]: c.get("path") or apk for c in candidates}
     probe_deadline = time.time() + max(20, min(timeout, 120))
     for cand in candidates:
         if time.time() > probe_deadline and confirmed:
             break
         cls = cand["name"]
-        info, cerr = _craft_class_show(apk, cls, timeout=min(timeout, 45))
+        info, cerr = _craft_class_show(cand.get("path") or apk, cls, timeout=min(timeout, 45))
         if not info:
             continue
         interfaces = [str(i) for i in (info.get("interfaces") or [])]
@@ -1109,7 +1166,9 @@ def _craft_deep(analysis, layers, targets, timeout=180):
             break
     indicators = _indicators()
     for cls, mname, ret, layer in method_probe:
-        info, merr = _craft_method_show(apk, cls, mname, timeout=min(timeout, 40))
+        info, merr = _craft_method_show(
+            class_path.get(cls, apk), cls, mname, timeout=min(timeout, 40)
+        )
         if not info:
             continue
         texts = []
@@ -1247,6 +1306,7 @@ def deep_analyze(analysis, engine="deep", abi=None, timeout=180):
             "webview_ssl": False, "native_tls_imports": [],
         },
         "dex": {"files": [], "strings_scanned": 0, "hits": [], "hits_count": 0, "scanned_bytes": 0},
+        "dexprotector": {"detected": False, "ran": False, "markers": []},
         "class_matches": {},
         "manifest_source": None,
         "nsc_source": None,
@@ -1269,6 +1329,42 @@ def deep_analyze(analysis, engine="deep", abi=None, timeout=180):
                        "libflutter.so present in " + ", ".join(apk_info.get("native_abis") or []),
                        "artifact")
 
+        # --- DexProtector marker-gated unpack (only runs when markers exist) ---
+        dp_raw = None
+        dp_dex_paths = []
+        dp_strings = []
+        try:
+            dp_raw = dex_protect.run_unpack(
+                analysis,
+                out_dir=dex_protect.default_out_dir(analysis),
+                allow_runtime=bool(analysis.get("dexprotector_runtime")),
+            )
+        except Exception as exc:
+            dp_raw = {
+                "detected": False, "ran": False, "markers": [],
+                "notes": [f"DexProtector integration failed: {exc}"],
+            }
+        result["dexprotector"] = dex_protect.public_summary(dp_raw)
+        analysis["dexprotector"] = result["dexprotector"]
+        if dp_raw.get("detected"):
+            result["notes"].extend(dp_raw.get("notes") or [])
+            if dp_raw.get("ran"):
+                result["engines"].append("dexunprotector")
+            dp_dex_paths = [
+                p for p in (dp_raw.get("decrypted_dex") or []) if p and os.path.isfile(p)
+            ]
+            dp_strings = list(dp_raw.get("resolved_strings") or [])
+            if dp_strings:
+                matches = _indicator_matches(dp_strings, indicators)
+                layers.merge_indicator_matches(
+                    matches, source="dexprotector", prefix="DexProtector string: "
+                )
+                result["notes"].append(
+                    f"DexProtector resolved strings: {len(dp_strings)} relevant literal(s)"
+                )
+            if dp_raw.get("error"):
+                result["notes"].append(f"DexProtector: {dp_raw['error']}")
+
         # --- decoded resources / manifest / smali (apktool output) ---
         manifest, nsc_docs = _scan_decoded(analysis, layers, targets)
         if manifest.get("has_manifest"):
@@ -1288,7 +1384,10 @@ def deep_analyze(analysis, engine="deep", abi=None, timeout=180):
         craft_res = None
         if run_craft:
             try:
-                craft_res = _craft_deep(analysis, layers, targets, timeout=timeout)
+                craft_res = _craft_deep(
+                    analysis, layers, targets, timeout=timeout,
+                    extra_dex_paths=dp_dex_paths,
+                )
             except Exception as exc:
                 craft_res = {"available": False, "engines": [], "notes": [f"Craft deep failed: {exc}"]}
             result["engines"].extend(craft_res.get("engines") or [])
@@ -1349,7 +1448,10 @@ def deep_analyze(analysis, engine="deep", abi=None, timeout=180):
         rea_res = None
         if run_rea:
             try:
-                rea_res = _rea_deep(analysis, apk_info, layers, timeout=timeout)
+                rea_res = _rea_deep(
+                    analysis, apk_info, layers, timeout=timeout,
+                    extra_dex_paths=dp_dex_paths,
+                )
             except Exception as exc:
                 rea_res = {"available": False, "engines": [], "notes": [f"REA deep failed: {exc}"]}
             result["engines"].extend(rea_res.get("engines") or [])
@@ -1501,6 +1603,7 @@ def deep_public(deep):
             "hits_count": (deep.get("dex") or {}).get("hits_count") or 0,
         },
         "class_matches": deep.get("class_matches") or {},
+        "dexprotector": deep.get("dexprotector") or {"detected": False, "ran": False, "markers": []},
         "target_evidence": (deep.get("target_evidence") or [])[:8],
         "ghidra": {
             "available": bool((deep.get("ghidra") or {}).get("available")),

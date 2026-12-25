@@ -204,6 +204,178 @@ class DeepAnalysisTest(unittest.TestCase):
         self.assertIn("isRooted", js)
 
 
+class DexProtectorIntegrationTest(unittest.TestCase):
+    @staticmethod
+    def _apk(path, entries):
+        import zipfile
+
+        with zipfile.ZipFile(path, "w") as zf:
+            for name, data in entries.items():
+                zf.writestr(name, data)
+        return path
+
+    def test_marker_gate_skips_unpack_without_markers(self):
+        import os
+        import shutil
+        import tempfile
+        from unittest.mock import patch
+
+        from fsr import dex_protect
+
+        tmp = tempfile.mkdtemp(prefix="fsr_dp_none_")
+        try:
+            apk = self._apk(os.path.join(tmp, "app.apk"), {
+                "AndroidManifest.xml": "<manifest/>",
+                "classes.dex": b"dex\n035\x00not-protected",
+            })
+            out = os.path.join(tmp, "out")
+            with patch.object(dex_protect, "find_tool", return_value=["/bin/true"]), \
+                 patch.object(dex_protect.subprocess, "run") as run_mock:
+                res = dex_protect.run_unpack({"id": "unitdpnone", "apk_path": apk}, out_dir=out)
+            self.assertFalse(res["detected"])
+            self.assertFalse(res["ran"])
+            self.assertEqual(res["markers"], [])
+            run_mock.assert_not_called()
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_marker_in_split_apk_is_detected(self):
+        import os
+        import shutil
+        import tempfile
+
+        from fsr import dex_protect
+
+        tmp = tempfile.mkdtemp(prefix="fsr_dp_marker_")
+        try:
+            base = self._apk(os.path.join(tmp, "base.apk"), {"classes.dex": b"dex\n035"})
+            split = self._apk(os.path.join(tmp, "split_config.arm64_v8a.apk"), {
+                "lib/arm64-v8a/libdexprotector.so": b"\x7fELF",
+            })
+            markers = dex_protect.detect_markers([base, split])
+            self.assertIn("lib/arm64-v8a/libdexprotector.so", markers)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_marker_runs_tool_and_parses_decrypted_output(self):
+        import os
+        import shutil
+        import subprocess
+        import tempfile
+        from unittest.mock import patch
+
+        from fsr import dex_protect
+
+        tmp = tempfile.mkdtemp(prefix="fsr_dp_run_")
+        try:
+            apk = self._apk(os.path.join(tmp, "base.apk"), {
+                "AndroidManifest.xml": "<manifest/>",
+                "classes.dex": b"dex\n035 stub",
+                "assets/se.dat": b"encrypted-container",
+                "lib/arm64-v8a/libdexprotector.so": b"\x7fELF",
+            })
+            out = os.path.join(tmp, "out")
+            calls = []
+
+            def fake_run(cmd, **kwargs):
+                calls.append(cmd)
+                od = os.path.join(cmd[cmd.index("-o") + 1], "base")
+                os.makedirs(od, exist_ok=True)
+                with open(os.path.join(od, "decrypted_app.dex"), "wb") as fh:
+                    fh.write(b"dex\n035decrypted")
+                with open(os.path.join(od, "public_classes.dex"), "wb") as fh:
+                    fh.write(b"dex\n035public")
+                with open(os.path.join(od, "strings.tsv"), "w", encoding="utf-8") as fh:
+                    fh.write("index\tplaceholder\tplaintext\toriginal\tdex\tcaller\tfile\tline\n")
+                    fh.write("1\tx\tcheckServerTrusted\tx\tdecrypted_app.dex\tcom.v.App\t\t\n")
+                    fh.write("2\tx\tLokhttp3/CertificatePinner;\tx\tdecrypted_app.dex\tcom.v.App\t\t\n")
+                    fh.write("3\tx\thello world\tx\tdecrypted_app.dex\tcom.v.App\t\t\n")
+                with open(os.path.join(od, "access.tsv"), "w", encoding="utf-8") as fh:
+                    fh.write("index\tdex\tcaller\tfile\tline\n1\tdecrypted_app.dex\tcom.v.App\t\t\n")
+                return subprocess.CompletedProcess(cmd, 0, stdout="  Key        derived\n", stderr="")
+
+            with patch.object(dex_protect, "find_tool", return_value=["/opt/dexunprotector"]), \
+                 patch.object(dex_protect.subprocess, "run", side_effect=fake_run):
+                res = dex_protect.run_unpack({"id": "unitdprun", "apk_path": apk}, out_dir=out)
+            self.assertTrue(res["detected"])
+            self.assertTrue(res["ran"])
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["key_source"], "derived")
+            self.assertEqual(os.path.basename(res["decrypted_dex"][0]), "decrypted_app.dex")
+            self.assertEqual(os.path.basename(res["public_dex"][0]), "public_classes.dex")
+            self.assertEqual(res["resolved_strings_total"], 3)
+            self.assertIn("checkServerTrusted", res["resolved_strings"])
+            self.assertIn("Lokhttp3/CertificatePinner;", res["resolved_strings"])
+            self.assertNotIn("hello world", res["resolved_strings"])
+            self.assertEqual(res["access_count"], 1)
+            self.assertTrue(calls and calls[0][0] == "/opt/dexunprotector")
+            self.assertIn("--quiet", calls[0])
+            self.assertNotIn("--runtime", calls[0])
+            summary = dex_protect.public_summary(res)
+            self.assertTrue(summary["detected"])
+            self.assertTrue(summary["ok"])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_deep_analyze_feeds_decrypted_dex_and_strings(self):
+        import os
+        import shutil
+        import tempfile
+        from unittest.mock import patch
+
+        from fsr import rasp_deep
+
+        tmp = tempfile.mkdtemp(prefix="fsr_dp_deep_")
+        try:
+            apk = os.path.join(tmp, "base.apk")
+            self._apk(apk, {"classes.dex": b"dex\n035 stub"})
+            dec = os.path.join(tmp, "decrypted_app.dex")
+            with open(dec, "wb") as fh:
+                fh.write(b"dex\n035decrypted")
+            fake_dp = {
+                "detected": True, "ran": True, "ok": True, "markers": ["assets/se.dat"],
+                "tool": "/opt/dexunprotector", "key_source": "derived",
+                "out_dir": tmp, "decrypted_dex": [dec], "public_dex": [],
+                "resolved_strings": ["checkServerTrusted", "Lokhttp3/CertificatePinner;"],
+                "resolved_strings_total": 2, "strings_samples": ["checkServerTrusted"],
+                "access_count": 0, "notes": ["DexProtector unpacked: 1 decrypted DEX"],
+                "error": None, "elapsed_ms": 5, "returncode": 0,
+            }
+            captured = {}
+
+            def fake_rea(analysis, apk_info, layers, timeout=180, extra_dex_paths=None, **kw):
+                captured["rea_dex"] = list(extra_dex_paths or [])
+                return {"available": True, "engines": ["rea"], "notes": [],
+                        "dex": {"files": [], "strings_scanned": 0, "hits": [], "hits_count": 0,
+                                "scanned_bytes": 0}}
+
+            def fake_craft(analysis, layers, targets, timeout=180, extra_dex_paths=None, **kw):
+                captured["craft_dex"] = list(extra_dex_paths or [])
+                return {"available": True, "engines": ["craft-anything"], "notes": [],
+                        "manifest": None, "graph": None, "class_matches": {}, "target_evidence": []}
+
+            with patch.object(rasp_deep.dex_protect, "run_unpack", return_value=fake_dp), \
+                 patch.object(rasp_deep, "_rea_deep", side_effect=fake_rea), \
+                 patch.object(rasp_deep, "_craft_deep", side_effect=fake_craft), \
+                 patch.object(rasp_deep, "_ghidra_deep", return_value={"available": False, "imports": [], "notes": []}), \
+                 patch.object(rasp_deep, "_scan_decoded", return_value=({"package": None, "application": {}, "has_manifest": False}, [])):
+                res = rasp_deep.deep_analyze(
+                    {"id": "unitdpdeep", "apk_path": apk, "layers": [], "findings": {}},
+                    engine="deep",
+                )
+            self.assertEqual(captured.get("rea_dex"), [dec])
+            self.assertEqual(captured.get("craft_dex"), [dec])
+            self.assertTrue(res["dexprotector"]["ok"])
+            self.assertIn("dexunprotector", res["engines"])
+            ssl_inds = (res["layers"].get("SSL Pinning") or {}).get("indicators") or []
+            self.assertIn("TrustManager / HostnameVerifier", ssl_inds)
+            self.assertIn("OkHttp CertificatePinner", ssl_inds)
+            pub = rasp_deep.deep_public(res)
+            self.assertTrue(pub["dexprotector"]["ran"])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
 class SidebarFlowTest(unittest.TestCase):
     def test_sidebar_starts_with_rasp_bypass_flow(self):
         from fsr_navigation import SIDEBAR_GROUPS

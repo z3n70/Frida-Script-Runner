@@ -206,6 +206,26 @@ auto-detected and enabled when their binaries are present.
   - Confirmed `[class, method, return, layer]` targets are stored in
     `analysis["deep"]` and merged into the dynamic hook plan (scalar returns
     only; SSL boolean `verify()` is forced to `true`, root checks to `false`).
+- **DexProtector unpack (marker-gated, `fsr/dex_protect.py`)**:
+  - Deep analysis checks the base + split APKs for DexProtector markers
+    (`libdexprotector.so`, `assets/se.dat`, `assets/classes.dex.dat`,
+    `assets/dp.arm-v7.so.dat`, `assets/dp.mp3`, `assets/dp_db.mp3`, or
+    `assets/assets.dat` with a `dexprotector` DEX marker).
+  - Only when markers are present, FSR runs
+    [karjok/dexunprotector](https://github.com/karjok/dexunprotector) offline
+    (or optional `FSR_DEXUNPROTECTOR_RUNTIME=1` for rooted arm64 runtime
+    capture) and consumes its `decrypted_*.dex`, `strings.tsv`, and
+    `access.tsv`.
+  - Decrypted DEX are scanned first by REA/Craft (class inventory, class-show,
+    method-show) and resolved literals are mapped onto RASP/SSL indicators, so
+    real app checks hidden behind DexProtector become hook targets. APKs without
+    DexProtector markers skip the tool entirely.
+  - Install once with `./scripts/setup_dexunprotector.sh` (or set
+    `FSR_DEXUNPROTECTOR_BIN=/path/to/dexunprotector`). The integration reports
+    detection/unpack status in the deep summary card on the RASP page.
+  - Split APKs (base + `split_config.*.apk`) are pulled together when scanning
+    an installed package, so native libs and DexProtector markers in config
+    splits are analyzed too.
 - **Dynamic bypass layer**: for the RASP layers (`Root / Tamper`, `Hooking /
   Instrumentation`, `Debugger`, `Emulator`, `Integrity / Signature`) the pipeline
   generates a per-analysis script (`dynamic_<id>.js`) from the detected
