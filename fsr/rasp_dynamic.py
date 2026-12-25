@@ -32,6 +32,11 @@ ROOT_PROPS = {
     "ro.boot.verifiedbootstate": "green",
     "ro.boot.flash.locked": "1",
     "ro.boot.vbmeta.device_state": "locked",
+    "ro.boot.selinux": "enforcing",
+    "ro.boot.hardware": "qcom",
+    "ro.boot.qemu": "",
+    "ro.boot.mode": "normal",
+    "ro.boot.warranty_bit": "0",
     "sys.oem_unlock_allowed": "0",
 }
 
@@ -255,36 +260,62 @@ _CLASS_HIDE_JS = """
 """
 
 _RUNTIME_EXEC_JS = """
-    safeMany(@@LAYERS@@, 'Runtime.exec (root-probe command filter)', function () {
+    safeMany(@@LAYERS@@, 'Runtime.exec (root-probe/getprop filter)', function () {
         var Runtime = Java.use('java.lang.Runtime');
-        var TRUE_CMD = ['/system/bin/true'];
-        function isRootProbe(argv) {
+        var SPOOF = @@PROP_SPOOF@@;
+        var execArr = Runtime.exec.overload('[Ljava.lang.String;');
+        var execStr = Runtime.exec.overload('java.lang.String');
+        function getpropKey(argv) {
+            for (var i = 0; i < argv.length - 1; i++) {
+                var base = String(argv[i]).replace(/\\\\/g, '/').split('/').pop();
+                if (base === 'getprop') {
+                    var key = String(argv[i + 1]);
+                    if (Object.prototype.hasOwnProperty.call(SPOOF, key)) return key;
+                }
+            }
+            return null;
+        }
+        function isProbe(argv) {
             if (!argv || !argv.length) return false;
             var joined = ' ' + argv.join(' ') + ' ';
             if (/(^|\\s)(su|busybox|magisk|supersu|rootbeer|xposed|frida)(\\s|$)/i.test(joined)) return true;
             if (/\\bwhich\\s+(su|busybox|magisk)\\b/i.test(joined)) return true;
-            if (/\\bgetprop\\s+(ro\\.build\\.tags|ro\\.debuggable|ro\\.secure|ro\\.boot|service\\.adb\\.root|ro\\.kernel\\.qemu)/i.test(joined)) return true;
             return false;
         }
-        var execArr = Runtime.exec.overload('[Ljava.lang.String;');
+        function echoCmd(value) {
+            return Java.array('java.lang.String', ['/system/bin/echo', String(value)]);
+        }
+        function runFake(cmdArray, origOverload, self) {
+            return origOverload.call(self, cmdArray);
+        }
         execArr.implementation = function (cmd) {
             try {
                 var list = [];
                 for (var i = 0; i < cmd.length; i++) list.push(String(cmd[i]));
-                if (isRootProbe(list)) {
+                var key = getpropKey(list);
+                if (key !== null) {
+                    hit(@@PRIMARY_LAYER@@, 'Runtime.exec getprop ' + key + ' -> ' + JSON.stringify(SPOOF[key]));
+                    return runFake(echoCmd(SPOOF[key]), execArr, this);
+                }
+                if (isProbe(list)) {
                     hit(@@PRIMARY_LAYER@@, 'Runtime.exec BLOCKED: ' + list.join(' '));
-                    var fake = Java.array('java.lang.String', TRUE_CMD);
-                    return execArr.call(this, fake);
+                    return runFake(Java.array('java.lang.String', ['/system/bin/true']), execArr, this);
                 }
             } catch (e) { /* fall through */ }
             return execArr.call(this, cmd);
         };
-        var execStr = Runtime.exec.overload('java.lang.String');
         execStr.implementation = function (cmd) {
             try {
-                if (typeof cmd === 'string' && isRootProbe(cmd.split(/\\s+/))) {
-                    hit(@@PRIMARY_LAYER@@, 'Runtime.exec BLOCKED: ' + cmd);
-                    return execStr.call(this, '/system/bin/true');
+                var s = String(cmd);
+                var list = s.trim().split(/\\s+/);
+                var key = getpropKey(list);
+                if (key !== null) {
+                    hit(@@PRIMARY_LAYER@@, 'Runtime.exec getprop ' + key + ' -> ' + JSON.stringify(SPOOF[key]));
+                    return runFake(echoCmd(SPOOF[key]), execArr, this);
+                }
+                if (isProbe(list)) {
+                    hit(@@PRIMARY_LAYER@@, 'Runtime.exec BLOCKED: ' + s);
+                    return runFake(Java.array('java.lang.String', ['/system/bin/true']), execArr, this);
                 }
             } catch (e) { /* ignore */ }
             return execStr.call(this, cmd);
@@ -293,21 +324,41 @@ _RUNTIME_EXEC_JS = """
 """
 
 _PROCESS_BUILDER_JS = """
-    safeMany(@@LAYERS@@, 'ProcessBuilder.start (root-probe command filter)', function () {
+    safeMany(@@LAYERS@@, 'ProcessBuilder.start (root-probe/getprop filter)', function () {
         var PB = Java.use('java.lang.ProcessBuilder');
+        var Arrays = Java.use('java.util.Arrays');
+        var SPOOF = @@PROP_SPOOF@@;
         var origStart = PB.start;
+        function getpropKey(list) {
+            for (var i = 0; i < list.length - 1; i++) {
+                var base = String(list[i]).replace(/\\\\/g, '/').split('/').pop();
+                if (base === 'getprop') {
+                    var key = String(list[i + 1]);
+                    if (Object.prototype.hasOwnProperty.call(SPOOF, key)) return key;
+                }
+            }
+            return null;
+        }
         PB.start.implementation = function () {
             try {
                 var cmd = this.command();
                 if (cmd && cmd.size()) {
                     var list = [];
                     for (var i = 0; i < cmd.size(); i++) list.push(String(cmd.get(i)));
-                    var joined = list.join(' ');
-                    if (/(^|\\s)(su|busybox|magisk|supersu|rootbeer|xposed|frida)(\\s|$)|\\bwhich\\s+(su|busybox|magisk)\\b|\\bgetprop\\s+(ro\\.build\\.tags|ro\\.debuggable|ro\\.secure)/i.test(joined)) {
-                        hit(@@PRIMARY_LAYER@@, 'ProcessBuilder BLOCKED: ' + joined);
-                        var Arrays = Java.use('java.util.Arrays');
-                        var fake = Java.array('java.lang.String', ['/system/bin/true']);
-                        this.command.overload('java.util.List').call(this, Arrays.asList(fake));
+                    var rewritten = null;
+                    var key = getpropKey(list);
+                    if (key !== null) {
+                        hit(@@PRIMARY_LAYER@@, 'ProcessBuilder getprop ' + key + ' -> ' + JSON.stringify(SPOOF[key]));
+                        rewritten = Java.array('java.lang.String', ['/system/bin/echo', String(SPOOF[key])]);
+                    } else {
+                        var joined = list.join(' ');
+                        if (/(^|\\s)(su|busybox|magisk|supersu|rootbeer|xposed|frida)(\\s|$)|\\bwhich\\s+(su|busybox|magisk)\\b/i.test(joined)) {
+                            hit(@@PRIMARY_LAYER@@, 'ProcessBuilder BLOCKED: ' + joined);
+                            rewritten = Java.array('java.lang.String', ['/system/bin/true']);
+                        }
+                    }
+                    if (rewritten) {
+                        this.command.overload('java.util.List').call(this, Arrays.asList(rewritten));
                     }
                 }
             } catch (e) { /* ignore */ }
@@ -426,18 +477,23 @@ _BUFFERED_READER_JS = """
 """
 
 _EMULATOR_BUILD_JS = """
-    safeMany(@@LAYERS@@, 'android.os.Build emulator fingerprint spoof', function () {
+    safeMany(@@LAYERS@@, 'Build fields spoof (TAGS/TYPE/FINGERPRINT)', function () {
+        var layers = @@LAYERS@@;
+        var isEmu = layers.indexOf('Emulator') !== -1;
         var Build = Java.use('android.os.Build');
-        var fields = {
-            PRODUCT: 'gracerltexx', MANUFACTURER: 'samsung', BRAND: 'samsung',
-            DEVICE: 'gracerlte', MODEL: 'SM-N935F', HARDWARE: 'samsungexynos8890',
-            FINGERPRINT: 'samsung/gracerltexx/gracerlte:10/QP1A.190711.020/N935FXXS4BRK2:user/release-keys'
-        };
+        var fields = { TAGS: 'release-keys', TYPE: 'user' };
+        if (isEmu) {
+            fields.PRODUCT = 'starltexx';
+            fields.MANUFACTURER = 'samsung';
+            fields.BRAND = 'samsung';
+            fields.DEVICE = 'starlte';
+            fields.MODEL = 'SM-N935F';
+            fields.HARDWARE = 'qcom';
+            fields.FINGERPRINT = 'samsung/starltexx/starlte:10/QP1A.190711.020/G960FXXU9DTF1:user/release-keys';
+        }
         Object.keys(fields).forEach(function (k) {
             try { if (Build[k]) Build[k].value = fields[k]; } catch (e) { /* ROM locked field */ }
         });
-        try { if (Build.TAGS) Build.TAGS.value = 'release-keys'; } catch (e) { /* ignore */ }
-        try { if (Build.TYPE) Build.TYPE.value = 'user'; } catch (e) { /* ignore */ }
     });
 """
 
@@ -636,6 +692,64 @@ _NATIVE_EXIT_GUARD_JS = """
                 }).join(' <- ');
             } catch (e) { return ''; }
         }
+        function isTermSig(sig) {
+            return sig === 3 || sig === 6 || sig === 9 || sig === 15 || sig === 31;
+        }
+        function replaceVoid(name, sig) {
+            var addr = findExport(name);
+            if (!addr) return false;
+            Interceptor.replace(addr, new NativeCallback(function () {
+                try {
+                    var first = arguments.length ? arguments[0] : '';
+                    hit(@@PRIMARY_LAYER@@, 'native ' + name + '(' + first + ') blocked ' + stack());
+                } catch (e) { /* ignore */ }
+            }, 'void', sig || ['int']));
+            return true;
+        }
+        var applied = 0;
+        if (replaceVoid('exit', ['int'])) applied++;
+        if (replaceVoid('_exit', ['int'])) applied++;
+        if (replaceVoid('_Exit', ['int'])) applied++;
+        if (replaceVoid('abort', [])) applied++;
+        if (replaceVoid('pthread_exit', ['pointer'])) applied++;
+        function guardSignal(name, sigIndex, argc) {
+            var addr = findExport(name);
+            if (!addr) return false;
+            Interceptor.attach(addr, {
+                onEnter: function (args) {
+                    try {
+                        var sig = args[sigIndex].toInt32();
+                        if (isTermSig(sig)) {
+                            hit(@@PRIMARY_LAYER@@, 'native ' + name + '(sig=' + sig + ') blocked ' + stack());
+                            args[sigIndex] = ptr(0);
+                        }
+                    } catch (e) { /* ignore */ }
+                }
+            });
+            return true;
+        }
+        if (guardSignal('kill', 1)) applied++;
+        if (guardSignal('raise', 0)) applied++;
+        if (guardSignal('tgkill', 2)) applied++;
+        if (guardSignal('tkill', 1)) applied++;
+        if (!applied) throw new Error('no exit symbols found');
+    });
+"""
+
+_EXIT_GUARD_JS = """
+    safeMany(@@LAYERS@@, 'native _exit/exit/kill/abort guard', function () {
+        if (typeof Interceptor === 'undefined' || typeof NativeCallback === 'undefined') {
+            throw new Error('native API unavailable');
+        }
+        function stack() {
+            try {
+                if (typeof Thread === 'undefined' || typeof Backtracer === 'undefined') return '';
+                var frames = Thread.backtrace(null, Backtracer.ACCURATE);
+                return frames.slice(0, 8).map(function (a) {
+                    try { return String(DebugSymbol.fromAddress(a)); } catch (e) { return a.toString(); }
+                }).join(' <- ');
+            } catch (e) { return ''; }
+        }
         function replaceVoid(name, sig) {
             var addr = findExport(name);
             if (!addr) return false;
@@ -730,7 +844,18 @@ _APP_CHECKS_JS = """
         var installed = {};
         var attempted = {};
         function isSslLayer(layer) { return layer === 'SSL Pinning'; }
-        var PRIORITY = /^(checkServerTrusted|checkClientTrusted|onReceivedSslError|verify|isRooted|isDeviceRooted|isRootedWithBusyBoxCheck|detectRootManagementApps|checkSuExists|checkForBinary|detectFrida|isDebuggerConnected|waitingForDebugger|onCreate|attachBaseContext|init)/;
+        function decideBool(layer, name) {
+            var n = String(name || '');
+            if (isSslLayer(layer)) return true;
+            // e.g. isTamperFree / isRootFree / isHookClean -> true
+            if (/(free|clean|ok|passed|intact)$/i.test(n) && /(tamper|root|debug|hook|frida|jail|emulat)/i.test(n)) return true;
+            // negative semantics: true means detected / unsafe
+            if (/(invalid|not.?valid|mismatch|failed?|root|detect|tamper|tampered|compromis|emulat|qemu|frida|hooked|isdebug|debugger|debug|tracer|inject|spoof|mock|fake|proxy|vpn|unsafe|risk|malicious|evil|cheat|clone|cloned|jail|magisk|busybox|xposed)/i.test(n)) return false;
+            // positive semantics: true means verified / safe
+            if (/(valid|verify|verified|signature|authentic|genuine|secure|safe|intact|trusted|pass|allow|match|legit|original|integrity)/i.test(n)) return true;
+            return false;
+        }
+        var PRIORITY = /^(checkServerTrusted|checkClientTrusted|onReceivedSslError|verify|isRooted|isDeviceRooted|isRootedWithBusyBoxCheck|detectRootManagementApps|checkSuExists|checkForBinary|detectFrida|isDebuggerConnected|waitingForDebugger)/;
         targets = targets.slice().sort(function (a, b) {
             var pa = PRIORITY.test(a[1]) ? 0 : 1;
             var pb = PRIORITY.test(b[1]) ? 0 : 1;
@@ -747,7 +872,8 @@ _APP_CHECKS_JS = """
                 method.overloads.forEach(function (over) {
                     try {
                         over.implementation = function () {
-                            hit(layer, 'app check ' + t[0] + '.' + t[1] + '() bypassed');
+                            var rv = t[2] === 'Z' ? decideBool(layer, t[1]) : (t[2] === 'V' ? undefined : 0);
+                            hit(layer, 'app check ' + t[0] + '.' + t[1] + '() -> ' + (t[2] === 'V' ? 'void' : String(rv)));
                             if (t[1] === 'onReceivedSslError') {
                                 try {
                                     var args = Array.prototype.slice.call(arguments);
@@ -756,14 +882,8 @@ _APP_CHECKS_JS = """
                                     }
                                 } catch (e) { /* ignore */ }
                             }
-                            if (isSslLayer(layer)) {
-                                if (t[2] === 'Z') return true;
-                                if (t[2] === 'V') return;
-                                return 1;
-                            }
-                            if (t[2] === 'Z') return false;
-                            if (t[2] === 'V') return;
-                            return 0;
+                            if (isSslLayer(layer) && t[2] === 'I') return 1;
+                            return rv;
                         };
                         applied += 1;
                     } catch (e) { /* overload not hookable */ }
@@ -828,7 +948,8 @@ _EXCLUDED_CHECK_PREFIXES = (
     "org/conscrypt/", "com/android/org/conscrypt/", "com/scottyab/rootbeer/",
     "de/robv/android/xposed/", "com/saurik/substrate/", "org/lsposed/",
     "com/applovin/", "com/tencent/", "com/iab/", "com/mbridge/",
-    "com/adcolony/", "com/appsflyer/", "io/flutter/",
+    "com/adcolony/", "com/appsflyer/", "io/flutter/", "com/google/firebase/",
+    "com/google/android/",
 )
 _SMALI_INVOKE_RE = re.compile(
     r"invoke-\w+(?:/\w+)?\s+\{[^}]*\},\s*L([A-Za-z0-9_$/]+);->([A-Za-z0-9_$<>]+)\(([^)]*)\)(Z|I|B|S|V)"
@@ -1117,12 +1238,12 @@ def build_hook_plan(analysis, mode="default"):
             "RootBeer SDK hooks",
             "Return false from RootBeer check methods when the RootBeer SDK is present.",
         )
-    if emu:
+    if emu or root:
         add(
             "emulator_build",
-            ["Emulator"],
-            "Build fingerprint spoof",
-            "Spoof Build fields to a physical Samsung device fingerprint.",
+            [l for l in ("Root / Tamper", "Emulator") if l in lset],
+            "Build fields spoof (TAGS/TYPE/FINGERPRINT)",
+            "Spoof Build.TAGS/TYPE for root checks and emulator fingerprint/model fields when emulator layer present.",
         )
 
     br_layers = []
@@ -1198,10 +1319,15 @@ def _js_block(module_id, layers, targets=None):
         "ssl_native": _SSL_NATIVE_JS,
     }
     block = simple.get(module_id, "")
+    spoof = dict(ROOT_PROPS)
+    if "Emulator" in layers:
+        for k, v in EMU_PROPS.items():
+            spoof.setdefault(k, v)
     return (
         block
         .replace("@@LAYERS@@", json.dumps(layers))
         .replace("@@PRIMARY_LAYER@@", json.dumps(primary))
+        .replace("@@PROP_SPOOF@@", json.dumps(spoof))
     )
 
 

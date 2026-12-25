@@ -104,6 +104,7 @@ FALSE_POSITIVE_PREFIXES = (
     "smali/android/support/",
     "smali/com/google/android/material/",
     "smali/com/google/android/gms/",
+    "smali/com/google/firebase/",
     "smali/org/jetbrains/",
     "smali/kotlin/",
     "smali/kotlinx/",
