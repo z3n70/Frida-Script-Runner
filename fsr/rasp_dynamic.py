@@ -43,9 +43,24 @@ ROOT_PROPS = {
 EMU_PROPS = {
     "ro.kernel.qemu": "",
     "ro.kernel.qemu.gles": "",
-    "ro.hardware": "qcom",
     "ro.boot.qemu": "",
-    "ro.product.model": "SM-N935F",
+    "ro.hardware": "qcom",
+    "ro.boot.hardware": "qcom",
+    "ro.product.model": "SM-G960F",
+    "ro.product.brand": "samsung",
+    "ro.product.manufacturer": "samsung",
+    "ro.product.device": "starlte",
+    "ro.product.name": "starltexx",
+    "ro.build.product": "starlte",
+    "ro.build.device": "starlte",
+    "ro.build.fingerprint": "samsung/starltexx/starlte:10/QP1A.190711.020/G960FXXU9DTF1:user/release-keys",
+    "ro.build.display.id": "QP1A.190711.020.G960FXXU9DTF1",
+    "ro.boot.serialno": "R58M123456A",
+    "ro.serialno": "R58M123456A",
+    "ro.bootmode": "normal",
+    "ro.baseband": "sdm845",
+    "ro.boot.baseband": "sdm845",
+    "gsm.version.baseband": "G960FXXU9DTF1",
 }
 
 
@@ -181,20 +196,49 @@ function hookAll(method, impl) {
 }
 """
 
-_FILE_EXISTS_JS = """
-    safeMany(@@LAYERS@@, 'java.io.File.exists (path filter)', function () {
+_FILE_EXISTS_JS = r"""
+    safeMany(@@LAYERS@@, 'java.io.File path filter', function () {
         var File = Java.use('java.io.File');
-        var orig = File.exists;
-        var HIDE = /(^|\\/)(su|busybox|magisk|supersu|superuser|frida|frida-server|linjector|qemu_pipe|goldfish|qemud|genymotion|xposed|lsposed|substrate)(\\/|$)|\\/system\\/(app|bin|xbin)\\/(Superuser\\.apk|su|daemonsu)/i;
+        var HIDE = /(^|\/)(su|busybox|magisk|supersu|superuser|frida|frida-server|linjector|gum-js-loop|gmain|qemu_pipe|goldfish|goldfish_pipe|qemu_trace|qemud|genymotion|vbox86p|nox|bluestacks|ldplayer|memu|android_x86|xposed|lsposed|substrate|zygisk|riru|shamiko|rootbeer|daemonsu)(\/|$)|system\/(app|bin|xbin)\/(Superuser\.apk|su|daemonsu)|\/data\/adb|\/sbin\/\.magisk|\/su\/bin/i;
+        function hidden(f) {
+            try { var p = String(f.getAbsolutePath()); return !!(p && HIDE.test(p)); } catch (e) { return false; }
+        }
+        var origExists = File.exists;
         File.exists.implementation = function () {
-            var path = '';
-            try { path = String(this.getAbsolutePath()); } catch (e) { path = ''; }
-            if (path && HIDE.test(path)) {
-                hit(@@PRIMARY_LAYER@@, 'File.exists HIDDEN: ' + path);
-                return false;
-            }
-            return orig.call(this);
+            if (hidden(this)) { hit(@@PRIMARY_LAYER@@, 'File.exists HIDDEN: ' + this.getAbsolutePath()); return false; }
+            return origExists.call(this);
         };
+        function guardBool(name) {
+            try {
+                var orig = File[name];
+                if (!orig) return;
+                orig.implementation = function () {
+                    if (hidden(this)) { hit(@@PRIMARY_LAYER@@, 'File.' + name + ' HIDDEN: ' + this.getAbsolutePath()); return false; }
+                    return orig.call(this);
+                };
+            } catch (e) { /* method absent */ }
+        }
+        guardBool('canRead');
+        guardBool('isDirectory');
+        guardBool('isFile');
+        try {
+            var FIS = Java.use('java.io.FileInputStream');
+            FIS.$init.overloads.forEach(function (over) {
+                var types = over.argumentTypes || [];
+                if (types.length !== 1) return;
+                var isStr = String(types[0].className) === 'java.lang.String';
+                var isFile = String(types[0].className) === 'java.io.File';
+                if (!isStr && !isFile) return;
+                over.implementation = function (arg) {
+                    var p = isStr ? String(arg) : (arg && arg.getAbsolutePath ? String(arg.getAbsolutePath()) : '');
+                    if (p && HIDE.test(p)) {
+                        hit(@@PRIMARY_LAYER@@, 'FileInputStream HIDDEN: ' + p);
+                        return over.call(this, isStr ? '/dev/null' : Java.use('java.io.File').$new('/dev/null'));
+                    }
+                    return over.call(this, arg);
+                };
+            });
+        } catch (e) { /* ignore */ }
     });
 """
 
@@ -230,32 +274,40 @@ _DEBUG_FLAGS_JS = """
     });
 """
 
-_CLASS_HIDE_JS = """
+_CLASS_HIDE_JS = r"""
     safeMany(@@LAYERS@@, 'Class.forName / ClassLoader.loadClass hide', function () {
-        var HIDE_CLASS = /^(de\\.robv\\.android\\.xposed\\.|com\\.saurik\\.substrate\\.|re\\.frida\\.|org\\.lsposed\\.|io\\.github\\.frida\\.)/;
-        var Cls = Java.use('java.lang.Class');
+        var HIDE_CLASS = /^(de\.robv\.android\.xposed\.|com\.saurik\.substrate\.|re\.frida\.|org\.lsposed\.|io\.github\.frida\.)/;
         var CNFE = Java.use('java.lang.ClassNotFoundException');
-        Cls.forName.overloads.forEach(function (over) {
-            over.implementation = function () {
-                var name = arguments[0];
-                if (typeof name === 'string' && HIDE_CLASS.test(name)) {
-                    hit(@@PRIMARY_LAYER@@, 'Class.forName hidden: ' + name);
-                    throw CNFE.$new(name);
-                }
-                return over.apply(this, arguments);
-            };
-        });
-        var CL = Java.use('java.lang.ClassLoader');
-        CL.loadClass.overloads.forEach(function (over) {
-            over.implementation = function () {
-                var name = arguments[0];
-                if (typeof name === 'string' && HIDE_CLASS.test(name)) {
-                    hit(@@PRIMARY_LAYER@@, 'ClassLoader.loadClass hidden: ' + name);
-                    throw CNFE.$new(name);
-                }
-                return over.apply(this, arguments);
-            };
-        });
+        var hooked = false;
+        try {
+            var Cls = Java.use('java.lang.Class');
+            Cls.forName.overloads.forEach(function (over) {
+                if (!over.argumentTypes || over.argumentTypes.length !== 1) return;
+                over.implementation = function (name) {
+                    if (typeof name === 'string' && HIDE_CLASS.test(name)) {
+                        hit(@@PRIMARY_LAYER@@, 'Class.forName hidden: ' + name);
+                        throw CNFE.$new(name);
+                    }
+                    return over.call(this, name);
+                };
+                hooked = true;
+            });
+        } catch (e) { /* ignore */ }
+        try {
+            var CL = Java.use('java.lang.ClassLoader');
+            CL.loadClass.overloads.forEach(function (over) {
+                if (!over.argumentTypes || over.argumentTypes.length !== 1) return;
+                over.implementation = function (name) {
+                    if (typeof name === 'string' && HIDE_CLASS.test(name)) {
+                        hit(@@PRIMARY_LAYER@@, 'ClassLoader.loadClass hidden: ' + name);
+                        throw CNFE.$new(name);
+                    }
+                    return over.call(this, name);
+                };
+                hooked = true;
+            });
+        } catch (e) { /* ignore */ }
+        if (!hooked) throw new Error('Class.forName not hookable');
     });
 """
 
@@ -278,7 +330,7 @@ _RUNTIME_EXEC_JS = """
         function isProbe(argv) {
             if (!argv || !argv.length) return false;
             var joined = ' ' + argv.join(' ') + ' ';
-            if (/(^|\\s)(su|busybox|magisk|supersu|rootbeer|xposed|frida)(\\s|$)/i.test(joined)) return true;
+            if (/(^|[\\s/])(su|busybox|magisk|supersu|superuser|rootbeer|xposed|lsposed|substrate|frida|zygisk|riru|shamiko|daemonsu)([\\s/]|$)/i.test(joined)) return true;
             if (/\\bwhich\\s+(su|busybox|magisk)\\b/i.test(joined)) return true;
             return false;
         }
@@ -352,7 +404,7 @@ _PROCESS_BUILDER_JS = """
                         rewritten = Java.array('java.lang.String', ['/system/bin/echo', String(SPOOF[key])]);
                     } else {
                         var joined = list.join(' ');
-                        if (/(^|\\s)(su|busybox|magisk|supersu|rootbeer|xposed|frida)(\\s|$)|\\bwhich\\s+(su|busybox|magisk)\\b/i.test(joined)) {
+                        if (/(^|[\\s/])(su|busybox|magisk|supersu|superuser|rootbeer|xposed|lsposed|substrate|frida|zygisk|riru|shamiko|daemonsu)([\\s/]|$)|\\bwhich\\s+(su|busybox|magisk)\\b/i.test(joined)) {
                             hit(@@PRIMARY_LAYER@@, 'ProcessBuilder BLOCKED: ' + joined);
                             rewritten = Java.array('java.lang.String', ['/system/bin/true']);
                         }
@@ -371,7 +423,7 @@ _PACKAGE_HIDE_JS = """
     safeMany(@@LAYERS@@, 'PackageManager root/hook package hiding', function () {
         var PM = Java.use('android.app.ApplicationPackageManager');
         var NNF = Java.use('android.content.pm.PackageManager$NameNotFoundException');
-        var HIDE_PKG = /(magisk|superuser|supersu|noshufou\\.android\\.su|koushikdutta|chainfire\\.supersu|topjohnwu|kingouser|rootcloak|hidemyroot|rootbeer|xposed|lsposed|edxposed|substrate|saurik|frida|re\\.frida|frida\\.server)/i;
+        var HIDE_PKG = /(magisk|superuser|supersu|noshufou\\.android\\.su|koushikdutta|chainfire\\.supersu|topjohnwu|kingouser|rootcloak|hidemyroot|rootbeer|xposed|lsposed|edxposed|substrate|saurik|frida|re\\.frida|frida\\.server|zygisk|riru|shamiko|kernelsu|apatch)/i;
         PM.getPackageInfo.overloads.forEach(function (over) {
             over.implementation = function () {
                 var pkg = String(arguments[0]);
@@ -458,9 +510,13 @@ _BUFFERED_READER_JS = """
             var line = orig.call(this);
             if (line !== null && line !== undefined) {
                 var s = String(line);
-                if (/(frida|linjector|gum-js-loop|gmain|frida-agent)/i.test(s)) {
+                if (/(frida|linjector|gum-js-loop|gmain|frida-agent|magisk|zygisk|riru|shamiko|xposed|lsposed|substrate)/i.test(s)) {
                     hit(@@PRIMARY_LAYER@@, 'frida line filtered from /proc read');
-                    return '\\n';
+                    return '';
+                }
+                if (/(ranchu|goldfish|qemu|Android SDK built for|sdk_gphone|google_sdk|generic\\/sdk\\/generic|emulator)/i.test(s)) {
+                    hit(@@PRIMARY_LAYER@@, 'emulator line filtered from proc read');
+                    return '';
                 }
                 if (/^TracerPid:\\s*[1-9]/.test(s)) {
                     hit(@@PRIMARY_LAYER@@, 'TracerPid masked');
@@ -487,13 +543,77 @@ _EMULATOR_BUILD_JS = """
             fields.MANUFACTURER = 'samsung';
             fields.BRAND = 'samsung';
             fields.DEVICE = 'starlte';
-            fields.MODEL = 'SM-N935F';
+            fields.MODEL = 'SM-G960F';
             fields.HARDWARE = 'qcom';
+            fields.BOARD = 'starlte';
+            fields.BOOTLOADER = 'G960FXXU9DTF1';
+            fields.DISPLAY = 'QP1A.190711.020';
+            fields.SOC_MANUFACTURER = 'Qualcomm';
+            fields.SOC_MODEL = 'SDM845';
             fields.FINGERPRINT = 'samsung/starltexx/starlte:10/QP1A.190711.020/G960FXXU9DTF1:user/release-keys';
         }
         Object.keys(fields).forEach(function (k) {
             try { if (Build[k]) Build[k].value = fields[k]; } catch (e) { /* ROM locked field */ }
         });
+    });
+"""
+
+_EMULATOR_ENV_JS = """
+    safeMany(@@LAYERS@@, 'emulator telephony/settings spoof', function () {
+        var TM = Java.use('android.telephony.TelephonyManager');
+        function hookNoArg(name, value) {
+            try {
+                var method = TM[name];
+                if (!method) return;
+                var overloads = method.overloads || [];
+                overloads.forEach(function (over) {
+                    if (over.argumentTypes && over.argumentTypes.length) return;
+                    over.implementation = function () {
+                        hit(@@PRIMARY_LAYER@@, 'TelephonyManager.' + name + '() spoofed');
+                        return value;
+                    };
+                });
+            } catch (e) { /* method absent / hidden API */ }
+        }
+        hookNoArg('getDeviceId', '359123456789012');
+        hookNoArg('getImei', '359123456789012');
+        hookNoArg('getMeid', '359123456789012');
+        hookNoArg('getSubscriberId', '510100123456789');
+        hookNoArg('getSimSerialNumber', '89621012345678901234');
+        hookNoArg('getLine1Number', '+6281234567890');
+        hookNoArg('getSimOperator', '51010');
+        hookNoArg('getSimOperatorName', 'Indosat');
+        hookNoArg('getNetworkOperator', '51010');
+        hookNoArg('getNetworkOperatorName', 'Indosat');
+        hookNoArg('getSimCountryIso', 'id');
+        hookNoArg('getNetworkCountryIso', 'id');
+        hookNoArg('getSimState', 5);
+        hookNoArg('getPhoneType', 1);
+        try {
+            var Sec = Java.use('android.provider.Settings$Secure');
+            var Glob = Java.use('android.provider.Settings$Global');
+            var CHECK_KEYS = /^(adb_enabled|development_settings_enabled|mock_location)$/;
+            [Sec, Glob].forEach(function (Cls) {
+                ['getInt', 'getString'].forEach(function (mn) {
+                    try {
+                        if (!Cls[mn]) return;
+                        Cls[mn].overloads.forEach(function (over) {
+                            over.implementation = function () {
+                                var key = '';
+                                for (var i = 0; i < arguments.length; i++) {
+                                    if (typeof arguments[i] === 'string') { key = arguments[i]; break; }
+                                }
+                                if (CHECK_KEYS.test(key)) {
+                                    hit(@@PRIMARY_LAYER@@, 'Settings.' + mn + '(' + key + ') spoofed');
+                                    return mn === 'getString' ? '0' : 0;
+                                }
+                                return over.apply(this, arguments);
+                            };
+                        });
+                    } catch (e) { /* ignore */ }
+                });
+            });
+        } catch (e) { /* Settings unavailable */ }
     });
 """
 
@@ -681,7 +801,7 @@ _SSL_NATIVE_JS = """
 _NATIVE_PATHS_JS = r"""
     safeMany(@@LAYERS@@, 'native libc root/frida path filter', function () {
         if (typeof Interceptor === 'undefined') throw new Error('native API unavailable');
-        var HIDE = /(^|\/)(su|busybox|magisk|supersu|superuser|frida|linjector|qemu_pipe|goldfish|qemud|genymotion|xposed|lsposed|substrate)(\/|$)|system\/(app|bin|xbin)\/(Superuser\.apk|su|daemonsu)|frida/i;
+        var HIDE = /(^|\/)(su|busybox|magisk|supersu|superuser|frida|linjector|gum-js-loop|gmain|qemu_pipe|goldfish|goldfish_pipe|qemu_trace|qemud|genymotion|vbox86p|nox|bluestacks|ldplayer|memu|android_x86|xposed|lsposed|substrate|zygisk|riru|shamiko|rootbeer|daemonsu)(\/|$)|system\/(app|bin|xbin)\/(Superuser\.apk|su|daemonsu)|\/data\/adb|\/sbin\/\.magisk|\/su\/bin|frida/i;
         var SAFE = Memory.allocUtf8String('/nonexistent-fsr-hidden');
         var hooked = 0;
         function guard(name, idx) {
@@ -790,7 +910,7 @@ _NATIVE_EXIT_GUARD_JS = """
             var nr = MAPS[arch] || MAPS.arm64;
             var SYSCALL = findExport('syscall');
             if (SYSCALL) {
-                var hidePath = new RegExp('(^|/)(su|busybox|magisk|supersu|superuser|frida|linjector|qemu_pipe|goldfish|qemud|genymotion|xposed|lsposed|substrate)(/|$)|system/(app|bin|xbin)/(Superuser|su|daemonsu)|frida', 'i');
+                var hidePath = new RegExp('(^|/)(su|busybox|magisk|supersu|superuser|frida|linjector|gum-js-loop|gmain|qemu_pipe|goldfish|goldfish_pipe|qemu_trace|qemud|genymotion|vbox86p|nox|bluestacks|ldplayer|memu|android_x86|xposed|lsposed|substrate|zygisk|riru|shamiko|rootbeer|daemonsu)(/|$)|system/(app|bin|xbin)/(Superuser|su|daemonsu)|/data/adb|/sbin/[.]magisk|/su/bin|frida', 'i');
                 var neg2 = Process.pointerSize === 8 ? ptr('0xfffffffffffffffe') : ptr('0xfffffffe');
                 var readPath = function (p) {
                     try { if (!p || p.isNull()) return ''; return p.readCString() || ''; } catch (e) { return ''; }
@@ -1350,6 +1470,13 @@ def build_hook_plan(analysis, mode="default"):
             "Build fields spoof (TAGS/TYPE/FINGERPRINT)",
             "Spoof Build.TAGS/TYPE for root checks and emulator fingerprint/model fields when emulator layer present.",
         )
+    if emu and not minimal:
+        add(
+            "emulator_env",
+            ["Emulator"],
+            "emulator telephony/settings spoof",
+            "Spoof emulator telephony identifiers and adb/development settings flags.",
+        )
 
     br_layers = []
     if debug and _has_any(dbg_inds, ("TracerPid", "ptrace", "maps scan")):
@@ -1412,6 +1539,7 @@ def _js_block(module_id, layers, targets=None):
         "rootbeer": _ROOTBEER_JS,
         "buffered_reader": _BUFFERED_READER_JS,
         "emulator_build": _EMULATOR_BUILD_JS,
+        "emulator_env": _EMULATOR_ENV_JS,
         "integrity_installer": _INTEGRITY_INSTALLER_JS,
         "integrity_signatures": _INTEGRITY_SIGNATURES_JS,
         "native_paths": _NATIVE_PATHS_JS,
