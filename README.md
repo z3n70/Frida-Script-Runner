@@ -164,7 +164,7 @@ RASP + SSL Pinning pipeline:
 | **Craft Anything MCP** | `storytold/craft-anything` | release CLI at `tools/craft-anything/bin/craft-anything-cli` (`mcp --deep --all-tools`) |
 | **Lightpanda MCP** | `lightpanda-io/browser` | binary at `tools/lightpanda/lightpanda` (`mcp`) |
 
-One-shot install/update (Linux x86_64):
+One-shot install/update (Linux & macOS, auto-detects x86_64/arm64):
 
 ```bash
 ./scripts/setup_mcp_tools.sh

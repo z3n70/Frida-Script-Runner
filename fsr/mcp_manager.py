@@ -12,6 +12,7 @@ import json
 import os
 import re
 import shlex
+import sys
 import threading
 import time
 
@@ -82,13 +83,15 @@ def _chrome_devtools_args():
     args = ["--headless", "--isolated", "--no-page-id-routing"]
     if _CHROME_BIN:
         args += ["--executablePath", _CHROME_BIN]
-    if os.name == "posix" and (
-        os.path.exists("/.dockerenv")
-        or os.environ.get("FSR_CHROME_NO_SANDBOX") == "1"
-        or os.environ.get("FSR_CHROME_SANDBOX") != "1"
+    if os.environ.get("FSR_CHROME_NO_SANDBOX") == "1" or (
+        sys.platform.startswith("linux")
+        and (
+            os.path.exists("/.dockerenv")
+            or os.environ.get("FSR_CHROME_SANDBOX") != "1"
+        )
     ):
-        # headless Chrome in containers/CI often cannot use the user-namespace
-        # sandbox; set FSR_CHROME_SANDBOX=1 to force the sandbox on a desktop.
+        # Linux/CI/containers often cannot use the user-namespace sandbox;
+        # set FSR_CHROME_SANDBOX=1 on a desktop Linux to keep the sandbox.
         args += ["--chrome-arg=--no-sandbox", "--chrome-arg=--disable-dev-shm-usage"]
     if not _CHROME_DEVTOOLS:
         args = ["-y", "chrome-devtools-mcp@latest"] + args

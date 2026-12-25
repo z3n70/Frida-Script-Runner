@@ -199,11 +199,21 @@ def find_chrome_binary():
     if env_path and os.path.isfile(env_path):
         return env_path
     local = sorted(
-        glob.glob(os.path.join(BASE_DIR, "tools", "chrome", "chrome", "linux-*", "chrome-linux*", "chrome")),
+        glob.glob(os.path.join(BASE_DIR, "tools", "chrome", "chrome", "linux-*", "chrome-linux*", "chrome"))
+        + glob.glob(
+            os.path.join(
+                BASE_DIR, "tools", "chrome", "chrome", "mac*", "chrome-mac*",
+                "*Chrome for Testing.app", "Contents", "MacOS", "*",
+            )
+        )
+        + glob.glob(
+            os.path.join(BASE_DIR, "tools", "chrome", "chrome", "mac*", "chrome-mac*", "*.app", "Contents", "MacOS", "*")
+        ),
         reverse=True,
     )
-    if local:
-        return local[0]
+    for candidate in local:
+        if os.path.isfile(candidate):
+            return candidate
     for name in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome"):
         found = shutil.which(name)
         if found:
